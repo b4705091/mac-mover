@@ -97,6 +97,9 @@ public final class Relay {
   private final Map<String, Waiting> receivers = new LinkedHashMap<>();
   private final AtomicLong totalBytes = new AtomicLong();
   private volatile ServerSocket server;
+  private volatile long rateLimit; // relayed bytes per second, all transfers together; 0 = none
+  private long bucketTime = System.nanoTime();
+  private double bucket;
 
   public Relay(int port, String name, Allowlist allowlist, Approver approver, Files files, Listener listener) {
     this.port = port;
@@ -108,6 +111,26 @@ public final class Relay {
   }
 
   public long totalBytes() { return totalBytes.get(); }
+
+  /** Caps relayed bytes per second, to imitate a slow link in benchmarks. */
+  public void setRateLimit(long bytesPerSecond) { rateLimit = bytesPerSecond; }
+
+  private void throttle(int n) {
+    long limit = rateLimit;
+    if (limit <= 0) return;
+    long sleepNanos;
+    synchronized (this) {
+      long now = System.nanoTime();
+      bucket = Math.min(limit / 4.0, bucket + (now - bucketTime) * (double) limit / 1e9);
+      bucketTime = now;
+      bucket -= n;
+      sleepNanos = bucket < 0 ? (long) (-bucket * 1e9 / limit) : 0;
+    }
+    if (sleepNanos > 0) {
+      try { Thread.sleep(sleepNanos / 1_000_000, (int) (sleepNanos % 1_000_000)); }
+      catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+    }
+  }
 
   public int boundPort() { ServerSocket s = server; return s == null ? -1 : s.getLocalPort(); }
 
@@ -196,7 +219,20 @@ public final class Relay {
       throws IOException, InterruptedException {
     String role = p[2];
     String pubB64 = p[3];
-    String wanted = p.length >= 5 ? p[4] : null;
+    // Optional trailing tokens: a peer fingerprint, and hints the sender gives for the phone's
+    // progress display (total=<bytes>, label=<b64>, zip=1). The relay cannot read the stream itself.
+    String wanted = null;
+    long total = 0;
+    String label = "";
+    boolean zip = false;
+    for (int i = 4; i < p.length; i++) {
+      String t = p[i];
+      if (t.startsWith("total=")) { try { total = Long.parseLong(t.substring(6)); } catch (NumberFormatException ignored) {} }
+      else if (t.startsWith("label=")) { try { label = new String(Base64.getDecoder().decode(t.substring(6)), StandardCharsets.UTF_8); } catch (IllegalArgumentException ignored) {} }
+      else if (t.equals("zip=1")) zip = true;
+      else if (!t.contains("=")) wanted = t;
+    }
+    if (label.length() > 80) label = label.substring(0, 80);
     if (!role.equals("send") && !role.equals("recv")) { writeLine(out, "ERR bad-request"); c.close(); return; }
     byte[] challenge = new byte[32];
     random.nextBytes(challenge);
@@ -210,7 +246,7 @@ public final class Relay {
       return;
     }
     if (role.equals("recv")) waitAsReceiver(c, in, out, device);
-    else connectSender(c, in, out, device, wanted);
+    else connectSender(c, in, out, device, wanted, total, label, zip);
   }
 
   private void waitAsReceiver(Socket c, InputStream in, OutputStream out, Device device)
@@ -221,7 +257,12 @@ public final class Relay {
       old = receivers.put(device.fingerprint(), w);
       listener.waitingChanged(receivers.size());
     }
-    if (old != null) closeQuietly(old.socket); // the same Mac reconnected; keep the newest
+    if (old != null) {
+      // A newer receiver from the same Mac wins; tell the old one so it exits instead of
+      // reconnecting and stealing the next transfer.
+      try { writeLine(old.socket.getOutputStream(), "ERR replaced"); } catch (IOException ignored) {}
+      closeQuietly(old.socket);
+    }
     writeLine(out, "WAIT");
     listener.log(device.name + " is ready to receive");
     long deadline = System.currentTimeMillis() + RECV_WAIT_MS;
@@ -241,8 +282,8 @@ public final class Relay {
     // When matched, the sender's thread runs the splice.
   }
 
-  private void connectSender(Socket c, InputStream in, OutputStream out, Device device, String wanted)
-      throws IOException, InterruptedException {
+  private void connectSender(Socket c, InputStream in, OutputStream out, Device device, String wanted,
+      long total, String label, boolean zip) throws IOException, InterruptedException {
     long deadline = System.currentTimeMillis() + SEND_WAIT_MS;
     boolean toldWait = false;
     Waiting target = null;
@@ -276,15 +317,42 @@ public final class Relay {
       target.partner = c;
       target.lock.notifyAll();
     }
-    splice(device.name, c, in, target.device.name, r, target.in);
+    splice(new Transfer(device.name, target.device.name, label, total, zip), c, in, r, target.in);
   }
 
-  private void splice(String fromName, Socket a, InputStream aIn, String toName, Socket b, InputStream bIn) {
+  /** A transfer in flight, for a progress display. sent counts encrypted bytes the sender pushed. */
+  public static final class Transfer {
+    public final String from;
+    public final String to;
+    public final String label;
+    /** Plain bytes the sender expects to send, 0 when it did not say. */
+    public final long total;
+    /** True when the stream is compressed: sent then undercounts against total. */
+    public final boolean zip;
+    public final long startMs = System.currentTimeMillis();
+    final AtomicLong up = new AtomicLong();
+    final AtomicLong down = new AtomicLong();
+    Transfer(String from, String to, String label, long total, boolean zip) {
+      this.from = from; this.to = to; this.label = label; this.total = total; this.zip = zip;
+    }
+    public long sent() { return up.get(); }
+  }
+
+  private final List<Transfer> active = new java.util.concurrent.CopyOnWriteArrayList<>();
+
+  /** Transfers running now; poll it for a progress display. */
+  public List<Transfer> activeTransfers() { return new ArrayList<>(active); }
+
+  private void splice(Transfer x, Socket a, InputStream aIn, Socket b, InputStream bIn) {
+    String fromName = x.from;
+    String toName = x.to;
+    active.add(x);
     listener.transferStarted(fromName, toName);
-    listener.log("transfer " + fromName + " -> " + toName + " started");
+    listener.log("transfer " + fromName + " -> " + toName + (x.label.isEmpty() ? "" : " (" + x.label + ")") + " started"
+        + (x.total > 0 ? ", " + human(x.total) + " to send" : ""));
     try { a.setSoTimeout(0); b.setSoTimeout(0); } catch (SocketException ignored) {}
-    AtomicLong up = new AtomicLong();
-    AtomicLong down = new AtomicLong();
+    AtomicLong up = x.up;
+    AtomicLong down = x.down;
     Thread t = new Thread(() -> pump(bIn, a, b, down), "mover-splice");
     t.setDaemon(true);
     t.start();
@@ -292,6 +360,7 @@ public final class Relay {
     try { t.join(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
     closeQuietly(a);
     closeQuietly(b);
+    active.remove(x);
     listener.transferEnded(fromName, toName, up.get(), down.get());
     listener.log(String.format("transfer %s -> %s ended: %s sent, %s back",
         fromName, toName, human(up.get()), human(down.get())));
@@ -303,6 +372,7 @@ public final class Relay {
       OutputStream out = to.getOutputStream();
       int n;
       while ((n = from.read(buf)) > 0) {
+        throttle(n);
         out.write(buf, 0, n);
         count.addAndGet(n);
         totalBytes.addAndGet(n);
@@ -408,12 +478,12 @@ public final class Relay {
     return Base64.getEncoder().encodeToString(s.getBytes(StandardCharsets.UTF_8));
   }
 
-  static String human(long bytes) {
-    if (bytes < 1024) return bytes + " B";
+  public static String human(long bytes) {
+    if (bytes < 1000) return bytes + " B";
     String[] u = {"KB", "MB", "GB", "TB"};
     double v = bytes;
     int i = -1;
-    do { v /= 1024; i++; } while (v >= 1024 && i < u.length - 1);
+    do { v /= 1000; i++; } while (v >= 1000 && i < u.length - 1);
     return String.format("%.1f %s", v, u[i]);
   }
 

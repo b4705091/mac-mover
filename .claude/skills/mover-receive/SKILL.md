@@ -28,5 +28,8 @@ M="<this skill's base directory>/../../../client/mover.mjs"; [ -f "$M" ] || { ec
 3. Start `node "$M" recv --relay <ip>` in the background. Never add `--allow-delete` unless the
    user asks in this session. Wait for `paired and waiting for the other Mac`, then report this
    Mac's name and check number and that files land under the home folder.
-4. When the sender connects, pass on its check number from `connected to "…" (check …)`. Leave
-   the receiver running until the user says the move is finished, then stop it.
+4. When the sender connects, pass on its check number from `connected to "…" (check …)`.
+5. Each transfer ends with `… finished with status N` (0 is success); `node "$M" received` lists
+   what arrived with status and size. The sender ends with `note from "…": move complete: …`:
+   then confirm `received` shows status 0 for the items, report what arrived, and stop the
+   receiver. Until that note, keep it running even when idle.

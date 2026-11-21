@@ -18,12 +18,14 @@ public final class DesktopMain {
     File allow = new File(System.getProperty("user.home"), ".config/mac-mover/relay-allowlist.txt");
     File client = new File("client/mover.mjs");
     String approve = "prompt";
+    long limitMbps = 0;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--port": port = Integer.parseInt(args[++i]); break;
         case "--allowlist": allow = new File(args[++i]); break;
         case "--client": client = new File(args[++i]); break;
         case "--approve": approve = args[++i]; break;
+        case "--limit-mbps": limitMbps = Long.parseLong(args[++i]); break;
         default: throw new IllegalArgumentException("unknown option " + args[i]);
       }
     }
@@ -45,6 +47,7 @@ public final class DesktopMain {
         new Relay.Listener() {
           @Override public void log(String line) { System.out.println("[relay] " + line); System.out.flush(); }
         });
+    relay.setRateLimit(limitMbps * 1_000_000L);
     relay.start();
     Runtime.getRuntime().addShutdownHook(new Thread(relay::stop));
     Thread.currentThread().join();

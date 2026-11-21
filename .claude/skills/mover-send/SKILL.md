@@ -47,9 +47,12 @@ Run one `send` per item, in the background, in the planned order. `DEST` is rela
 Mac's home, so mirror the path:
 
 ```bash
-node "$M" send --relay <ip> -a --partial --stats <excludes> "$HOME/Gitlab/" Gitlab/
+node "$M" send --relay <ip> -a --partial <excludes> "$HOME/Gitlab/" Gitlab/
 ```
 
+- `send` first dry-runs to find what the new Mac still lacks (`N files, X GB to send`), then logs
+  `done / total  %  rate  ETA` every 10 s, and `sent X in T, R/s` at the end. Read that log to
+  answer progress questions; the phone app shows the same live.
 - Each `send` waits up to 2 minutes for the receiver. `no receiver` or a timeout means the new
   Mac's receiver is not running: ask the user to start it, then rerun.
 - On any other failure, rerun the same command (it resumes) up to 3 times, then stop and report
@@ -61,6 +64,16 @@ node "$M" send --relay <ip> -a --partial --stats <excludes> "$HOME/Gitlab/" Gitl
 ## 4. Verify and report
 
 Rerun each item as a dry run with `-n -i` added (same sources, excludes and DEST): no lines on
-stdout means it is complete; each line is a file still missing or different. `/usr/bin/rsync` is
-openrsync: it has no `--info=progress2` and no files-transferred count in `--stats`. Report a table of items, size, and complete / incomplete, plus anything
-skipped that the user should reinstall or re-download on the new Mac.
+stdout means it is complete; each line is a file still missing or different. That compares size
+and modification time. Every byte already crossed under an authenticated encryption check and
+rsync's whole-file checksum; for a content recheck the user asks for, add `-c` to the dry run (it
+reads every file on both Macs, so it takes about as long as the copy).
+
+Then tell the new Mac the move is done, so its Claude stops waiting:
+
+```bash
+node "$M" note --relay <ip> "move complete: <n> items, <total size>"
+```
+
+Report a table of items, size, and complete / incomplete, plus anything skipped that the user
+should reinstall or re-download on the new Mac.

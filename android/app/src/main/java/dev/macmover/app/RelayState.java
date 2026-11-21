@@ -50,6 +50,8 @@ final class RelayState {
   private int nextId = 1;
   volatile boolean running;
   volatile String activeTransfer;
+  volatile dev.macmover.relay.Relay relay;
+  final Progress progress = new Progress();
 
   private RelayState(Context app) {
     try {

@@ -71,7 +71,7 @@ RECV=$!
 sleep 1
 OUT=$(limit 60 $A $MOVER send --relay "$RELAY" -a --partial --stats "$WORK/src/proj/" proj/ 2>&1)
 wait $RECV
-echo "$OUT" | grep -qE 'Number of (regular )?files transferred: 0|sent [0-9]{1,5} bytes' && ok "rerun skips copied files" || { bad "rerun skips copied files"; echo "$OUT"; }
+echo "$OUT" | grep -qE "nothing to send|sent [0-9]{1,5} bytes" && ok "rerun skips copied files" || { bad "rerun skips copied files"; echo "$OUT"; }
 
 # Destination outside --root is refused
 limit 30 $B $MOVER recv --relay "$RELAY" --root "$WORK/dst" --once 2>"$WORK/recv3.err" &
@@ -140,6 +140,59 @@ echo after-restart > "$WORK/src/proj/after.txt"
 limit 30 $A $MOVER send --relay "$RELAY" -a "$WORK/src/proj/after.txt" proj/ 2>/dev/null
 [ "$(cat "$WORK/dst/proj/after.txt" 2>/dev/null)" = "after-restart" ] && ok "transfer works after the relay restart" || bad "transfer after relay restart"
 kill "$RECV_LOOP" 2>/dev/null
+
+# Progress: the scan finds the total, the final line reports it, and the relay learns the total
+mkdir -p "$WORK/prog"; head -c 30000000 /dev/urandom > "$WORK/prog/a.bin"; echo small > "$WORK/prog/b.txt"
+limit 60 $B $MOVER recv --relay "$RELAY" --root "$WORK/dst" --once 2>/dev/null &
+RECV=$!
+sleep 1
+OUT=$(limit 60 $A $MOVER send --relay "$RELAY" -a "$WORK/prog/" prog/ 2>&1)
+wait $RECV
+echo "$OUT" | grep -q '2 files, 30 MB to send' && ok "scan reports files and total" || { bad "scan reports total"; echo "$OUT"; }
+echo "$OUT" | grep -qE '^sent 30 MB in ' && ok "final progress line" || { bad "final progress line"; echo "$OUT"; }
+grep -q '(prog/) started, 30.0 MB to send' "$WORK/relay.log" && ok "relay knows the label and total for its display" || { bad "relay gets total"; grep started "$WORK/relay.log" | tail -2; }
+cmp -s "$WORK/prog/a.bin" "$WORK/dst/prog/a.bin" && ok "progress run copies intact" || bad "progress run copies intact"
+
+# --zip: compressible text shrinks on the wire and arrives intact; random data is sent as is
+mkdir -p "$WORK/ztext"
+for i in $(seq 1 3000); do echo "line $i of a fairly repetitive source file with some words in it"; done > "$WORK/ztext/t.txt"
+cp "$WORK/prog/a.bin" "$WORK/ztext/r.bin"
+limit 60 $B $MOVER recv --relay "$RELAY" --root "$WORK/dst" --once 2>"$WORK/recvz.err" &
+RECV=$!
+sleep 1
+OUT=$(limit 60 $A $MOVER send --relay "$RELAY" --zip -a "$WORK/ztext/" ztext/ 2>&1)
+wait $RECV
+diff -r "$WORK/ztext" "$WORK/dst/ztext" >/dev/null && ok "--zip copies intact" || { bad "--zip copies intact"; echo "$OUT"; }
+grep -q '(compressed)' "$WORK/recvz.err" && ok "receiver decompresses" || bad "receiver sees compression"
+
+# --tar: a first copy as one stream, then rsync finds nothing left
+mkdir -p "$WORK/tsrc/sub/node_modules/x" "$WORK/tsrc/sub/keep"
+echo keep > "$WORK/tsrc/sub/keep/k.txt"; echo skip > "$WORK/tsrc/sub/node_modules/x/s.txt"
+ln -s keep/k.txt "$WORK/tsrc/sub/link"
+limit 60 $B $MOVER recv --relay "$RELAY" --root "$WORK/dst" --once 2>/dev/null &
+RECV=$!
+sleep 1
+OUT=$(limit 60 $A $MOVER send --relay "$RELAY" --tar --zip --exclude node_modules "$WORK/tsrc/" tsrc/ 2>&1)
+wait $RECV
+[ -f "$WORK/dst/tsrc/sub/keep/k.txt" ] && [ -L "$WORK/dst/tsrc/sub/link" ] && [ ! -e "$WORK/dst/tsrc/sub/node_modules" ] \
+  && ok "--tar copies, keeps symlinks, honours --exclude" || { bad "--tar copy"; echo "$OUT"; }
+limit 60 $B $MOVER recv --relay "$RELAY" --root "$WORK/dst" --once 2>/dev/null &
+RECV=$!
+sleep 1
+OUT=$(limit 60 $A $MOVER send --relay "$RELAY" -a --exclude node_modules "$WORK/tsrc/" tsrc/ 2>&1)
+kill $RECV 2>/dev/null; wait $RECV 2>/dev/null
+echo "$OUT" | grep -q 'nothing to send' && ok "rsync after --tar finds nothing missing" || { bad "rsync after --tar"; echo "$OUT"; }
+
+# The receiver's journal and the sender's closing note
+limit 30 $B $MOVER recv --relay "$RELAY" --root "$WORK/dst" --once 2>"$WORK/recvn.err" &
+RECV=$!
+sleep 1
+limit 30 $A $MOVER note --relay "$RELAY" "move complete: 3 items" 2>/dev/null
+wait $RECV
+grep -q 'note from "old-mac": move complete: 3 items' "$WORK/recvn.err" && ok "receiver prints the sender's note" || bad "receiver prints the note"
+REC=$($B $MOVER received)
+echo "$REC" | grep -q 'old-mac  note: move complete: 3 items' && echo "$REC" | grep -qE 'rsync .*prog/ status 0, 30 MB' \
+  && ok "mover received lists transfers and the note" || { bad "mover received"; echo "$REC"; }
 
 echo "---"
 echo "$PASS passed, $FAIL failed"

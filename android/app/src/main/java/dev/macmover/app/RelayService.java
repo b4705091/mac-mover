@@ -87,9 +87,11 @@ public final class RelayService extends Service {
     relay = new Relay(PORT, Build.MODEL, state.allowlist, approver, files, listener);
     try {
       relay.start();
+      state.relay = relay;
       state.running = true;
       acquireLocks();
       updateNotification();
+      ticker.postDelayed(tick, 2000);
     } catch (IOException e) {
       state.log("cannot start: " + e.getMessage());
       relay = null;
@@ -108,9 +110,21 @@ public final class RelayService extends Service {
     wifiLock.acquire();
   }
 
+  /** Refreshes the notification's progress while transfers run, so it shows on the lock screen. */
+  private final android.os.Handler ticker = new android.os.Handler(android.os.Looper.getMainLooper());
+  private final Runnable tick = new Runnable() {
+    @Override public void run() {
+      if (relay == null) return;
+      if (!relay.activeTransfers().isEmpty()) updateNotification();
+      ticker.postDelayed(this, 2000);
+    }
+  };
+
   private void shutdown() {
+    ticker.removeCallbacks(tick);
     if (relay != null) relay.stop();
     relay = null;
+    RelayState.get(this).relay = null;
     if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
     if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();
     RelayState state = RelayState.get(this);
@@ -135,25 +149,34 @@ public final class RelayService extends Service {
     return PendingIntent.getActivity(this, 0, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
   }
 
-  private Notification runningNotification(String text) {
+  private Notification runningNotification(String text, int percent) {
     Intent stop = new Intent(this, RelayService.class).setAction(ACTION_STOP);
     PendingIntent stopPi = PendingIntent.getService(this, 1, stop, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-    return new Notification.Builder(this, CHANNEL_RUN)
+    Notification.Builder b = new Notification.Builder(this, CHANNEL_RUN)
         .setSmallIcon(android.R.drawable.stat_sys_upload)
         .setContentTitle("Mac Mover relay")
-        .setContentText(text)
+        .setContentText(text.replace('\n', ' '))
+        .setStyle(new Notification.BigTextStyle().bigText(text))
         .setOngoing(true)
+        .setOnlyAlertOnce(true)
         .setContentIntent(openApp())
-        .addAction(new Notification.Action.Builder(null, "Stop", stopPi).build())
-        .build();
+        .addAction(new Notification.Action.Builder(null, "Stop", stopPi).build());
+    if (percent != Integer.MIN_VALUE) b.setProgress(100, Math.max(0, percent), percent < 0);
+    return b.build();
   }
+
+  private Notification runningNotification(String text) { return runningNotification(text, Integer.MIN_VALUE); }
 
   private void updateNotification() {
     RelayState state = RelayState.get(this);
-    String text = state.activeTransfer != null
-        ? "Transferring " + state.activeTransfer
-        : "Listening on " + String.join(", ", Net.addresses()) + " port " + PORT;
-    getSystemService(NotificationManager.class).notify(NOTE_RUN, runningNotification(text));
+    java.util.List<Relay.Transfer> active = relay == null ? java.util.Collections.emptyList() : relay.activeTransfers();
+    Notification n;
+    if (!active.isEmpty()) {
+      n = runningNotification(state.progress.describe(active), Progress.percent(active.get(0)));
+    } else {
+      n = runningNotification("Listening on " + String.join(", ", Net.addresses()) + " port " + PORT);
+    }
+    getSystemService(NotificationManager.class).notify(NOTE_RUN, n);
   }
 
   private void showPairingNotification(RelayState.Pending p) {

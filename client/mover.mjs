@@ -9,8 +9,11 @@ import {
 } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync,
+} from 'node:fs';
 import { connect } from 'node:net';
+import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { homedir, hostname } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -19,7 +22,7 @@ export const DEFAULT_PORT = 7177;
 const RSYNC = process.env.MOVER_RSYNC || '/usr/bin/rsync';
 const CONFIG_DIR = process.env.MOVER_HOME || join(homedir(), '.config', 'mac-mover');
 const MAX_PAYLOAD = 64 * 1024;
-const F = { HELLO: 1, DATA: 2, STDERR: 3, EOF: 4, EXIT: 5, CMD: 6 };
+const F = { HELLO: 1, DATA: 2, STDERR: 3, EOF: 4, EXIT: 5, CMD: 6, DATAZ: 7 }; // DATAZ: raw-deflated DATA
 
 const log = (...a) => process.stderr.write(`mover: ${a.join(' ')}\n`);
 
@@ -137,6 +140,7 @@ function relayError(line) {
     denied: 'the phone denied the pairing request',
     timeout: 'nobody answered on the phone in time',
     busy: 'another transfer to that Mac is running',
+    replaced: 'another receiver on this Mac took over; this one stops',
   };
   return new Error(hints[why] || `relay refused: ${why}`);
 }
@@ -151,9 +155,18 @@ export async function pair(addr, id) {
   return line.slice(3).trim();
 }
 
-async function authenticate(addr, id, role, peerFp) {
+/**
+ * hints are plain facts for the phone's progress display (total bytes, a label, compression).
+ * They cross the relay unencrypted; the files themselves never do.
+ */
+async function authenticate(addr, id, role, peerFp, hints = {}) {
   const { sock, rd } = await openRelay(addr);
-  sock.write(`MOVER2 AUTH ${role} ${b64(id.pub)}${peerFp ? ` ${peerFp}` : ''}\n`);
+  const extra = [];
+  if (peerFp) extra.push(peerFp);
+  if (hints.total > 0) extra.push(`total=${Math.round(hints.total)}`);
+  if (hints.label) extra.push(`label=${b64(Buffer.from(String(hints.label).slice(0, 80)))}`);
+  if (hints.zip) extra.push('zip=1');
+  sock.write(`MOVER2 AUTH ${role} ${b64(id.pub)}${extra.map((t) => ` ${t}`).join('')}\n`);
   let line = await rd.line();
   if (!line.startsWith('CHAL ')) { sock.destroy(); throw relayError(line); }
   const chal = unb64(line.slice(5));
@@ -217,6 +230,7 @@ export class Channel {
         const c = createCipheriv('aes-256-gcm', this.sendKey, nonce(this.sendCtr++));
         const body = Buffer.concat([c.update(Buffer.from([type])), c.update(part), c.final(), c.getAuthTag()]);
         const hdr = Buffer.alloc(4); hdr.writeUInt32BE(body.length, 0);
+        this.wireOut = (this.wireOut || 0) + body.length + 4;
         await writeAll(this.sock, Buffer.concat([hdr, body]));
         if (off + MAX_PAYLOAD >= payload.length) return;
       }
@@ -225,7 +239,36 @@ export class Channel {
     return this.chain;
   }
 
+  /**
+   * Sends stream bytes. With compression on (this.z), each piece is deflated on its own
+   * (deflate's window is 32 KB, so little is lost) and sent only when that saves at least
+   * 10 %; after 8 pieces in a row that do not, it stops trying for the next 64, so packed
+   * files and media cost almost no CPU.
+   */
+  async sendData(buf) {
+    this.plainOut = (this.plainOut || 0) + buf.length;
+    for (let off = 0; off < buf.length; off += MAX_PAYLOAD) {
+      const part = buf.subarray(off, off + MAX_PAYLOAD);
+      if (this.z && !(this.zSkip > 0)) {
+        const c = deflateRawSync(part, { level: 1 });
+        if (c.length < part.length * 0.9) { this.zMiss = 0; await this.send(F.DATAZ, c); continue; }
+        this.zMiss = (this.zMiss || 0) + 1;
+        if (this.zMiss >= 8) { this.zSkip = 64; this.zMiss = 0; }
+      } else if (this.zSkip > 0) {
+        this.zSkip--;
+      }
+      await this.send(F.DATA, part);
+    }
+  }
+
   async recv() {
+    let f = await this.#recvFrame();
+    if (f.type === F.DATAZ) f = { type: F.DATA, payload: inflateRawSync(f.payload, { maxOutputLength: MAX_PAYLOAD }) };
+    if (f.type === F.DATA) this.plainIn = (this.plainIn || 0) + f.payload.length;
+    return f;
+  }
+
+  async #recvFrame() {
     const n = (await this.rd.exact(4)).readUInt32BE(0);
     if (n < 17 || n > MAX_PAYLOAD + 17) throw new Error(`bad frame length ${n}`);
     const body = await this.rd.exact(n);
@@ -248,7 +291,7 @@ const SAFE_LONG = new Set([
   '--hard-links', '--sparse', '--omit-dir-times', '--delay-updates', '--checksum', '--update', '--dry-run',
   '--executability', '--xattrs', '--acls', '--safe-links', '--copy-links', '--copy-dirlinks',
 ]);
-const SAFE_LONG_VALUE = /^--(modify-window|max-size|min-size|timeout|block-size|protocol|compress-level)=[\w.]+$/;
+const SAFE_LONG_VALUE = /^--(log-format|out-format|modify-window|max-size|min-size|timeout|block-size|protocol|compress-level)=[\w.]+$/;
 const DELETE_LONG = /^--(delete|delete-before|delete-during|delete-after|delete-delay|delete-excluded)$/;
 
 /** Returns the argv to run, or throws with the reason the sender's command was refused. */
@@ -269,15 +312,37 @@ export function validateServerArgs(argv, root, { allowDelete = false } = {}) {
   }
   if (argv[i] !== '.' || i + 1 >= argv.length) throw new Error('refused: no destination');
   out.push('.');
-  const rootAbs = resolve(root);
   for (const dest of argv.slice(i + 1)) {
-    const expanded = dest === '~' ? homedir() : dest.startsWith('~/') ? join(homedir(), dest.slice(2)) : dest;
-    const abs = isAbsolute(expanded) ? resolve(expanded) : resolve(rootAbs, expanded);
-    const rel = relative(rootAbs, abs);
-    if (rel.startsWith('..') || isAbsolute(rel)) throw new Error(`refused destination ${dest}: outside ${rootAbs}`);
+    const abs = resolveDest(dest, root);
     out.push(abs + (dest.endsWith('/') && !abs.endsWith('/') ? '/' : ''));
   }
   return out;
+}
+
+/** Resolves a destination the sender named, refusing anything outside root. */
+export function resolveDest(dest, root) {
+  const rootAbs = resolve(root);
+  const expanded = dest === '~' ? homedir() : dest.startsWith('~/') ? join(homedir(), dest.slice(2)) : dest;
+  const abs = isAbsolute(expanded) ? resolve(expanded) : resolve(rootAbs, expanded);
+  const rel = relative(rootAbs, abs);
+  if (rel.startsWith('..') || isAbsolute(rel)) throw new Error(`refused destination ${dest}: outside ${rootAbs}`);
+  return abs;
+}
+
+/** Turns the sender's command into [program, args, label], or throws why it is refused. */
+export function planReceive(cmd, opts) {
+  if (cmd.kind === 'rsync') {
+    const args = validateServerArgs(cmd.argv, opts.root, opts);
+    return [RSYNC, args, `rsync into ${args[args.length - 1]}`];
+  }
+  if (cmd.kind === 'tar') {
+    if (typeof cmd.dest !== 'string' || !cmd.dest) throw new Error('refused: no destination');
+    const abs = resolveDest(cmd.dest, opts.root);
+    mkdirSync(abs, { recursive: true });
+    // bsdtar extracts securely by default: no absolute paths, no "..", no writing through symlinks.
+    return ['/usr/bin/tar', ['-x', '-p', '-f', '-', '-C', abs], `tar into ${abs}`];
+  }
+  throw new Error(`refused command kind ${cmd.kind}`);
 }
 
 async function serveOne(addr, id, opts) {
@@ -286,19 +351,43 @@ async function serveOne(addr, id, opts) {
   log(`connected to "${peer.name}" (check ${checkNumber(peer.pub)})`);
   const first = await ch.recv();
   if (first.type !== F.CMD) throw new Error('protocol: expected a command');
-  const argv = first.payload.toString('utf8').split('\0');
-  let args;
-  try { args = validateServerArgs(argv, opts.root, opts); } catch (e) {
+  const text = first.payload.toString('utf8');
+  let program; let args; let label;
+  const t0 = Date.now();
+  try {
+    const cmd = text.startsWith('{') ? JSON.parse(text) : { kind: 'rsync', argv: text.split('\0') };
+    if (cmd.kind === 'note') {
+      const note = String(cmd.text || '').slice(0, 2000);
+      log(`note from "${peer.name}": ${note}`);
+      journal({ from: peer.name, kind: 'note', text: note, status: 0 });
+      await ch.send(F.EXIT, Buffer.from([0, 0, 0, 0]));
+      sock.end();
+      return { status: 0, dryRun: false };
+    }
+    ch.z = !!cmd.z;
+    [program, args, label] = planReceive(cmd, opts);
+  } catch (e) {
     await ch.send(F.STDERR, Buffer.from(`mover (receiver): ${e.message}\n`));
     await ch.send(F.EXIT, Buffer.from([0, 0, 0, 1]));
     sock.end();
+    journal({ from: peer.name, kind: 'refused', error: e.message, status: 1 });
     throw e;
   }
-  log(`running rsync into ${args[args.length - 1]}`);
-  const child = spawn(RSYNC, args, { cwd: resolve(opts.root), stdio: ['pipe', 'pipe', 'pipe'] });
-  const outDone = (async () => { for await (const b of child.stdout) await ch.send(F.DATA, b); })();
+  // A dry run (the sender's progress scan or a check) does not count as the transfer --once waits for.
+  const dryRun = program === RSYNC && args.some((a) => a === '--dry-run' || /^-[a-zA-Z]*n[a-zA-Z]*$/.test(a));
+  log(`running ${dryRun ? 'a dry run of ' : ''}${label}${ch.z ? ' (compressed)' : ''}`);
+  const child = spawn(program, args, { cwd: resolve(opts.root), stdio: ['pipe', 'pipe', 'pipe'] });
+  const exited = new Promise((res) => {
+    child.on('exit', (c, s) => res([c, s]));
+    child.on('error', (e) => {
+      const msg = `mover (receiver): cannot start ${program}: ${e.message}\n`;
+      process.stderr.write(msg);
+      ch.send(F.STDERR, Buffer.from(msg)).catch(() => {});
+      res([127, null]);
+    });
+  });
+  const outDone = (async () => { for await (const b of child.stdout) await ch.sendData(b); })();
   const errDone = (async () => { for await (const b of child.stderr) { process.stderr.write(b); await ch.send(F.STDERR, b); } })();
-  const exited = once(child, 'exit');
   const pump = (async () => {
     for (;;) {
       const { type, payload } = await ch.recv();
@@ -314,20 +403,32 @@ async function serveOne(addr, id, opts) {
   const b = Buffer.alloc(4); b.writeUInt32BE(status, 0);
   await ch.send(F.EXIT, b).catch(() => {});
   sock.end();
-  log(`rsync finished with status ${status}`);
-  return status;
+  log(`${dryRun ? 'dry run' : label.split(' ')[0]} finished with status ${status}`);
+  if (!dryRun) {
+    journal({ from: peer.name, kind: label.split(' ')[0], dest: args[args.length - 1], status, bytes: ch.plainIn || 0, seconds: Math.round((Date.now() - t0) / 1000) });
+  }
+  return { status, dryRun };
+}
+
+/** One JSON line per received transfer or note, so an agent on this Mac can tell what arrived. */
+function journal(entry) {
+  try {
+    mkdirSync(CONFIG_DIR, { recursive: true });
+    appendFileSync(join(CONFIG_DIR, 'received.log'), `${JSON.stringify({ time: new Date().toISOString(), ...entry })}\n`);
+  } catch { /* best effort */ }
 }
 
 export async function receive(addr, id, opts) {
   for (;;) {
+    let dryRun = false;
     try {
-      await serveOne(addr, id, opts);
+      ({ dryRun } = await serveOne(addr, id, opts));
     } catch (e) {
       log(e.message);
-      if (/not approved|denied/.test(e.message)) throw e;
+      if (/not approved|denied|took over/.test(e.message)) throw e;
       await new Promise((r) => setTimeout(r, 2000));
     }
-    if (opts.once) return;
+    if (opts.once && !dryRun) return;
   }
 }
 
@@ -335,14 +436,27 @@ export async function receive(addr, id, opts) {
 
 async function rsh(host, cmd, id) {
   const addr = process.env.MOVER_RELAY || host;
-  const { sock, rd, peer } = await authenticate(addr, id, 'send', process.env.MOVER_PEER);
+  const { sock, rd, peer } = await authenticate(addr, id, 'send', process.env.MOVER_PEER, {
+    total: Number(process.env.MOVER_TOTAL || 0), label: process.env.MOVER_LABEL, zip: process.env.MOVER_ZIP === '1',
+  });
   const ch = await Channel.establish(sock, rd, id, peer, 'send');
   if (!process.env.MOVER_QUIET) log(`connected to "${peer.name}" (check ${checkNumber(peer.pub)})`);
-  await ch.send(F.CMD, Buffer.from(cmd.join('\0')));
+  ch.z = process.env.MOVER_ZIP === '1';
+  await ch.send(F.CMD, Buffer.from(JSON.stringify({ kind: 'rsync', argv: cmd, z: ch.z })));
+  const stopProgress = reportProgress(ch, process.env.MOVER_PROGRESS);
   (async () => {
-    for await (const b of process.stdin) await ch.send(F.DATA, b);
+    for await (const b of process.stdin) await ch.sendData(b);
     await ch.send(F.EOF);
   })().catch((e) => log(`send failed: ${e.message}`));
+  try {
+    return await drainReplies(ch, sock);
+  } finally {
+    stopProgress();
+  }
+}
+
+/** Reads the receiver's replies until its exit status. */
+async function drainReplies(ch, sock) {
   for (;;) {
     const { type, payload } = await ch.recv();
     if (type === F.DATA) await writeAll(process.stdout, payload);
@@ -355,18 +469,162 @@ async function rsh(host, cmd, id) {
   }
 }
 
-function send(addr, args) {
-  if (args.length < 2) throw new Error('usage: mover send --relay IP [rsync options] SRC... DEST');
+/** rsh runs under rsync, so it hands its byte counts to `mover send` through a small file. */
+function reportProgress(ch, file) {
+  if (!file) return () => {};
+  const write = () => { try { writeFileSync(file, `${ch.plainOut || 0} ${ch.wireOut || 0}\n`); } catch { /* best effort */ } };
+  const t = setInterval(write, 500);
+  return () => { clearInterval(t); write(); };
+}
+
+// ---------- progress ----------
+
+const human = (n) => {
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
+  return `${n.toFixed(n < 10 && i ? 1 : 0)} ${u[i]}`;
+};
+const clock = (s) => (s >= 3600 ? `${Math.floor(s / 3600)}h${String(Math.floor((s % 3600) / 60)).padStart(2, '0')}m`
+  : s >= 60 ? `${Math.floor(s / 60)}m${String(Math.floor(s % 60)).padStart(2, '0')}s` : `${Math.ceil(s)}s`);
+
+/** Prints "done / total  pct  rate  ETA" every second (a single rewritten line on a terminal). */
+export function progressPrinter(total, read) {
+  const tty = process.stderr.isTTY;
+  const t0 = Date.now();
+  const samples = [];
+  let last = 0;
+  const tick = (final) => {
+    const { plain, wire } = read();
+    const now = Date.now();
+    samples.push([now, plain]);
+    while (samples.length > 1 && now - samples[0][0] > 10000) samples.shift();
+    const [ts, ps] = samples[0];
+    const rate = now > ts ? ((plain - ps) * 1000) / (now - ts) : 0;
+    const pct = total > 0 ? Math.min(100, (plain * 100) / total) : 0;
+    const eta = rate > 0 && total > plain ? clock((total - plain) / rate) : final ? '-' : '?';
+    const zip = wire > 0 && plain > 0 && wire < plain * 0.95 ? `  wire ${human(wire)} (${Math.round((wire * 100) / plain)}%)` : '';
+    const line = final
+      ? `sent ${human(plain)} in ${clock((now - t0) / 1000)}, ${human((plain * 1000) / Math.max(1, now - t0))}/s${zip}`
+      : `${human(plain)} / ${human(total)}  ${pct.toFixed(0)}%  ${human(rate)}/s  ETA ${eta}${zip}`;
+    if (tty) process.stderr.write(`\r\x1b[K${line}${final ? '\n' : ''}`);
+    else if (final || now - last >= 10000) { process.stderr.write(`${line}\n`); last = now; }
+  };
+  const t = setInterval(() => tick(false), 1000);
+  return () => { clearInterval(t); tick(true); };
+}
+
+/** Sum of file sizes under the sources, skipping simple --exclude patterns (name or glob). */
+export function localTotal(sources, excludes = []) {
+  const res = excludes.map((p) => new RegExp(`^${p.replace(/\/+$/, '').replace(/[.+^${}()|[\]\\]/g, '\\$&')
+    .replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]')}$`));
+  const skip = (name) => res.some((r) => r.test(name));
+  let total = 0;
+  const walk = (p) => {
+    let st;
+    try { st = lstatSync(p); } catch { return; }
+    if (st.isDirectory()) {
+      let names = [];
+      try { names = readdirSync(p); } catch { return; }
+      for (const n of names) if (!skip(n)) walk(join(p, n));
+    } else if (st.isFile()) total += st.size;
+  };
+  for (const s of sources) walk(s);
+  return total;
+}
+
+// ---------- sender ----------
+
+/** Splits mover's own send options from the rsync ones. */
+function sendOptions(args) {
+  const o = { zip: !!takeOpt(args, '--zip', false), tar: !!takeOpt(args, '--tar', false), progress: !takeOpt(args, '--no-progress', false) };
+  if (args[0] === '--') args.shift();
+  // A dry run of the caller's own has nothing to measure.
+  if (args.some((a) => a === '--dry-run' || /^-[a-zA-Z]*n[a-zA-Z]*$/.test(a))) o.progress = false;
+  return o;
+}
+
+async function send(addr, args) {
+  const opts = sendOptions(args);
+  if (args.length < 2) throw new Error('usage: mover send --relay IP [--zip] [--tar] [rsync options] SRC... DEST');
+  if (opts.tar) return sendTar(addr, args, opts);
   const { host, port } = parseRelay(addr);
   const self = fileURLToPath(import.meta.url);
   if (/\s/.test(process.execPath + self)) throw new Error('node or mover.mjs sits in a path with spaces; move it');
   const dest = args[args.length - 1];
-  const rsyncArgs = ['-e', `${process.execPath} ${self} rsh`, ...args.slice(0, -1), `${host}:${dest}`];
-  const child = spawn(RSYNC, rsyncArgs, {
-    stdio: 'inherit',
-    env: { ...process.env, MOVER_RELAY: `${host}:${port}` },
+  const env = { ...process.env, MOVER_RELAY: `${host}:${port}`, MOVER_ZIP: opts.zip ? '1' : '0' };
+  const rsyncBase = ['-e', `${process.execPath} ${self} rsh`];
+  const run = (extra, stdio, more = {}) => spawn(RSYNC, [...rsyncBase, ...extra, ...args.slice(0, -1), `${host}:${dest}`],
+    { stdio, env: { ...env, ...more } });
+
+  if (!opts.progress) return once(run([], 'inherit'), 'exit').then(([code]) => code ?? 1);
+
+  // Pass 1: a dry run through the relay lists what is still missing on the receiver, with sizes.
+  log('checking what the other Mac still needs...');
+  const scan = run(['-n', '--out-format=%l %n'], ['ignore', 'pipe', 'inherit']);
+  let total = 0; let files = 0; let buf = '';
+  scan.stdout.on('data', (d) => {
+    buf += d;
+    const lines = buf.split('\n'); buf = lines.pop();
+    for (const l of lines) {
+      const m = /^(\d+) (.*[^/])$/.exec(l);
+      if (m) { total += Number(m[1]); files++; }
+    }
   });
-  return once(child, 'exit').then(([code]) => code ?? 1);
+  const [scanCode] = await once(scan, 'exit');
+  if (scanCode !== 0) return scanCode ?? 1;
+  if (files === 0) { log('nothing to send: the other Mac already has all of it'); return 0; }
+  log(`${files} files, ${human(total)} to send`);
+
+  // Pass 2: the real copy; rsh reports its byte counts through a file.
+  const pfile = join(CONFIG_DIR, `progress-${process.pid}`);
+  mkdirSync(CONFIG_DIR, { recursive: true });
+  const stop = progressPrinter(total, () => {
+    try { const [p, w] = readFileSync(pfile, 'utf8').trim().split(' ').map(Number); return { plain: p || 0, wire: w || 0 }; } catch { return { plain: 0, wire: 0 }; }
+  });
+  const [code] = await once(run([], 'inherit', {
+    MOVER_PROGRESS: pfile, MOVER_QUIET: '1', MOVER_TOTAL: String(total), MOVER_LABEL: dest,
+  }), 'exit');
+  stop();
+  try { writeFileSync(pfile, ''); } catch { /* ignore */ }
+  return code ?? 1;
+}
+
+/**
+ * Streams one directory as a tar archive: fastest for many small files on a first copy, but
+ * it always sends everything (no resume, no skipping what is already there).
+ */
+async function sendTar(addr, args, opts) {
+  const dest = args[args.length - 1];
+  const rest = args.slice(0, -1);
+  const excludes = [];
+  for (let i = 0; i < rest.length; i++) if (rest[i] === '--exclude') excludes.push(rest[++i]); else if (rest[i].startsWith('--exclude=')) excludes.push(rest[i].slice(10));
+  const sources = rest.filter((a, i) => !a.startsWith('-') && rest[i - 1] !== '--exclude');
+  if (sources.length !== 1) throw new Error('--tar takes exactly one source directory');
+  const src = resolve(sources[0].replace(/^~(?=\/|$)/, homedir()));
+  if (!statSync(src).isDirectory()) throw new Error('--tar needs a directory');
+  const total = opts.progress ? localTotal([src], excludes) : 0;
+  const id = loadIdentity();
+  const { sock, rd, peer } = await authenticate(addr, id, 'send', process.env.MOVER_PEER, { total, label: dest, zip: opts.zip });
+  const ch = await Channel.establish(sock, rd, id, peer, 'send');
+  log(`connected to "${peer.name}" (check ${checkNumber(peer.pub)})`);
+  ch.z = opts.zip;
+  await ch.send(F.CMD, Buffer.from(JSON.stringify({ kind: 'tar', dest, z: ch.z })));
+  const tarArgs = ['-c', '-f', '-', '-C', src];
+  for (const e of excludes) tarArgs.push('--exclude', e);
+  tarArgs.push('.');
+  const tar = spawn('/usr/bin/tar', tarArgs, { stdio: ['ignore', 'pipe', 'inherit'] });
+  const stop = opts.progress ? progressPrinter(total, () => ({ plain: ch.plainOut || 0, wire: ch.wireOut || 0 })) : () => {};
+  (async () => {
+    for await (const b of tar.stdout) await ch.sendData(b);
+    await ch.send(F.EOF);
+  })().catch((e) => log(`send failed: ${e.message}`));
+  try {
+    const [status, [tarCode]] = await Promise.all([drainReplies(ch, sock), once(tar, 'exit')]);
+    return tarCode || status;
+  } finally {
+    stop();
+  }
 }
 
 // ---------- CLI ----------
@@ -377,9 +635,15 @@ const USAGE = `mover: copy files between two Macs through the phone relay.
   mover pair --relay PHONE_IP              ask the phone to approve this Mac (once per Mac)
   mover recv --relay PHONE_IP [--root DIR] [--allow-delete] [--once]
                                            on the new Mac: accept transfers into DIR (default: home)
-  mover send --relay PHONE_IP [--peer FP] [rsync options] SRC... DEST
+  mover send --relay PHONE_IP [--peer FP] [--zip] [--tar] [--no-progress] [rsync options] SRC... DEST
                                            on the old Mac: rsync SRC to DEST on the receiving Mac
                                            (DEST is relative to the receiver's --root)
+      --zip          compress what crosses the relay (skips data that does not shrink)
+      --tar          one directory as a tar stream: fastest first copy of many small files,
+                     but no resume; rerun without --tar to fill in after an interruption
+      --no-progress  skip the dry-run scan and the progress line
+  mover note --relay PHONE_IP TEXT         leave a message in the receiving Mac's log ("move complete")
+  mover received [--last N]                on the receiving Mac: what arrived, with status and size
 
 Options: --name NAME sets the name the phone shows. Port defaults to ${DEFAULT_PORT} (PHONE_IP:PORT to change).
 Example: mover send --relay 192.168.43.1 -a --partial ~/Gitlab/ Gitlab/`;
@@ -417,6 +681,7 @@ export async function main(argv) {
         allowDelete: !!takeOpt(args, '--allow-delete', false),
         once: !!takeOpt(args, '--once', false),
       };
+      mkdirSync(resolve(opts.root), { recursive: true });
       log(`this Mac is "${id.name}" (check ${checkNumber(id.pub)}); files land under ${resolve(opts.root)}`);
       await receive(relay, id, opts);
       return 0;
@@ -425,8 +690,31 @@ export async function main(argv) {
       const relay = takeOpt(args, '--relay');
       const peer = takeOpt(args, '--peer');
       if (peer) process.env.MOVER_PEER = peer;
-      if (args[0] === '--') args.shift();
       return send(relay, args);
+    }
+    case 'note': {
+      // Tells the receiving Mac something in its log, e.g. that the whole move is finished.
+      const relay = takeOpt(args, '--relay');
+      const text = args.join(' ').trim();
+      if (!text) throw new Error('usage: mover note --relay IP TEXT');
+      const { sock, rd, peer } = await authenticate(relay, id, 'send', process.env.MOVER_PEER, { label: 'note' });
+      const ch = await Channel.establish(sock, rd, id, peer, 'send');
+      await ch.send(F.CMD, Buffer.from(JSON.stringify({ kind: 'note', text })));
+      return drainReplies(ch, sock);
+    }
+    case 'received': {
+      // What this Mac has received, newest last, from the journal recv keeps.
+      const file = join(CONFIG_DIR, 'received.log');
+      if (!existsSync(file)) { console.log('nothing received yet'); return 0; }
+      for (const line of readFileSync(file, 'utf8').trim().split('\n').slice(-Number(takeOpt(args, '--last') || 50))) {
+        try {
+          const e = JSON.parse(line);
+          const what = e.kind === 'note' ? `note: ${e.text}` : e.kind === 'refused' ? `refused: ${e.error}`
+            : `${e.kind} ${e.dest} status ${e.status}, ${human(e.bytes || 0)} in ${clock(e.seconds || 0)}`;
+          console.log(`${e.time.replace('T', ' ').slice(0, 19)}  ${e.from}  ${what}`);
+        } catch { /* skip a torn line */ }
+      }
+      return 0;
     }
     default:
       console.log(USAGE);

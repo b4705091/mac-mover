@@ -28,6 +28,22 @@ public final class MainActivity extends Activity {
   private LinearLayout root;
   private final Set<Integer> dialogsShown = new HashSet<>();
   private final Runnable refresh = this::render;
+  private TextView progressView;
+  private final android.os.Handler ticker = new android.os.Handler(android.os.Looper.getMainLooper());
+  private final Runnable tick = new Runnable() {
+    @Override public void run() {
+      updateProgress();
+      ticker.postDelayed(this, 1000);
+    }
+  };
+
+  /** Live progress, updated in place every second so the page does not jump. */
+  private void updateProgress() {
+    if (progressView == null) return;
+    dev.macmover.relay.Relay relay = state.relay;
+    String text = relay == null ? "" : state.progress.describe(relay.activeTransfers());
+    progressView.setText(text.isEmpty() ? "No transfer running." : text);
+  }
 
   @Override protected void onCreate(Bundle saved) {
     super.onCreate(saved);
@@ -49,9 +65,11 @@ public final class MainActivity extends Activity {
     super.onResume();
     state.addListener(refresh);
     render();
+    ticker.post(tick);
   }
 
   @Override protected void onPause() {
+    ticker.removeCallbacks(tick);
     state.removeListener(refresh);
     super.onPause();
   }
@@ -60,8 +78,15 @@ public final class MainActivity extends Activity {
     root.removeAllViews();
     title("Mac Mover");
     body(state.running
-        ? (state.activeTransfer != null ? "Transferring: " + state.activeTransfer : "Relay is running. Keep the Macs on this phone's Wi-Fi or hotspot.")
+        ? "Relay is running. Keep the Macs on this phone's Wi-Fi or hotspot. The screen can be off."
         : "Relay is stopped.");
+    if (state.running) {
+      heading("Transfer");
+      progressView = text("", 15, Typeface.MONOSPACE, dp(6));
+      updateProgress();
+    } else {
+      progressView = null;
+    }
 
     Button toggle = new Button(this);
     toggle.setText(state.running ? "Stop relay" : "Start relay");

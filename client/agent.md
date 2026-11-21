@@ -75,4 +75,13 @@ name and check number, and that files land under their home folder. When the old
 the receiver prints `connected to "<old Mac>" (check ...)`: pass that check number on so they
 can compare it with `mover id` on the old Mac.
 
-Leave the receiver running until the person says the move is finished, then stop it.
+## 5. Know when it is finished
+
+Each finished transfer prints `rsync finished with status N` (0 is success) and is recorded in a
+journal: `~/.local/bin/node ~/.local/share/mac-mover/mover.mjs received` lists what arrived, with
+status, size and time. A status other than 0 is the old Mac's to retry; it resumes on its own.
+
+The old Mac ends the move with a note: the receiver prints `note from "<old Mac>": move complete: …`.
+When you see it, check `received` shows status 0 for the items the note names, tell the person
+what arrived (items, total size), stop the receiver, and suggest the next setup steps. Until that
+note arrives, keep the receiver running even when it looks idle: the old Mac may be between items.
