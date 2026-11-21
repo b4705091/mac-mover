@@ -1,0 +1,434 @@
+#!/usr/bin/env node
+// mover: copy files between two Macs through a relay both of them dial out to.
+// The relay (the Android app) only splices TCP streams; the two Macs authenticate
+// each other and encrypt end to end, so the relay sees ciphertext only.
+// No dependencies: Node >= 20 and the system /usr/bin/rsync.
+import {
+  createCipheriv, createDecipheriv, createHash, createPrivateKey, createPublicKey,
+  createECDH, generateKeyPairSync, hkdfSync, randomBytes, sign, verify,
+} from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { connect } from 'node:net';
+import { homedir, hostname } from 'node:os';
+import { isAbsolute, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const DEFAULT_PORT = 7177;
+const RSYNC = process.env.MOVER_RSYNC || '/usr/bin/rsync';
+const CONFIG_DIR = process.env.MOVER_HOME || join(homedir(), '.config', 'mac-mover');
+const MAX_PAYLOAD = 64 * 1024;
+const F = { HELLO: 1, DATA: 2, STDERR: 3, EOF: 4, EXIT: 5, CMD: 6 };
+
+const log = (...a) => process.stderr.write(`mover: ${a.join(' ')}\n`);
+
+// ---------- identity ----------
+
+export function loadIdentity(name) {
+  const file = join(CONFIG_DIR, 'identity.pem');
+  if (!existsSync(file)) {
+    mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+    const { privateKey } = generateKeyPairSync('ec', { namedCurve: 'P-256' });
+    writeFileSync(file, privateKey.export({ type: 'pkcs8', format: 'pem' }), { mode: 0o600 });
+    chmodSync(file, 0o600);
+  }
+  const privateKey = createPrivateKey(readFileSync(file));
+  const pub = createPublicKey(privateKey).export({ type: 'spki', format: 'der' });
+  return { privateKey, pub, name: name || process.env.MOVER_NAME || hostname().replace(/\.local$/, '') };
+}
+
+/** Six digits both screens show, so a person can see they approve the right key. */
+export function checkNumber(pubDer) {
+  const h = createHash('sha256').update(pubDer).digest();
+  return String(h.readUInt32BE(0) % 1000000).padStart(6, '0').replace(/(\d{3})(\d{3})/, '$1 $2');
+}
+
+export function fingerprint(pubDer) {
+  return createHash('sha256').update(pubDer).digest('hex').slice(0, 16);
+}
+
+const b64 = (b) => Buffer.from(b).toString('base64');
+const unb64 = (s) => Buffer.from(s, 'base64');
+
+// ---------- buffered socket reader ----------
+
+class Reader {
+  constructor(sock) {
+    this.sock = sock; this.bufs = []; this.len = 0; this.ended = false; this.err = null; this.wake = null;
+    sock.on('data', (d) => { this.bufs.push(d); this.len += d.length; if (this.len > 8 << 20) sock.pause(); this.#notify(); });
+    sock.on('end', () => { this.ended = true; this.#notify(); });
+    sock.on('close', () => { this.ended = true; this.#notify(); });
+    sock.on('error', (e) => { this.err = e; this.#notify(); });
+  }
+  #notify() { const w = this.wake; this.wake = null; if (w) w(); }
+  async #need(n) {
+    while (this.len < n) {
+      if (this.err) throw this.err;
+      if (this.ended) throw new Error('connection closed');
+      await new Promise((r) => { this.wake = r; });
+    }
+  }
+  #take(n) {
+    const out = Buffer.allocUnsafe(n);
+    let off = 0;
+    while (off < n) {
+      const b = this.bufs[0];
+      const k = Math.min(b.length, n - off);
+      b.copy(out, off, 0, k);
+      off += k;
+      if (k === b.length) this.bufs.shift(); else this.bufs[0] = b.subarray(k);
+    }
+    this.len -= n;
+    if (this.len < 2 << 20 && this.sock.isPaused()) this.sock.resume();
+    return out;
+  }
+  async exact(n) { await this.#need(n); return this.#take(n); }
+  async line(max = 8192) {
+    for (;;) {
+      const all = Buffer.concat(this.bufs);
+      const i = all.indexOf(10);
+      if (i >= 0) { this.bufs = [all]; this.len = all.length; return this.#take(i + 1).toString('utf8').trimEnd(); }
+      if (all.length > max) throw new Error('line too long');
+      this.bufs = [all];
+      await this.#need(all.length + 1);
+    }
+  }
+}
+
+async function writeAll(stream, buf) {
+  if (!stream.write(buf)) {
+    await Promise.race([once(stream, 'drain'), once(stream, 'close').then(() => { throw new Error('stream closed'); })]);
+  }
+}
+
+// ---------- relay protocol ----------
+
+function parseRelay(addr) {
+  const m = /^\[?([^\]]+?)\]?(?::(\d+))?$/.exec(addr || '');
+  if (!m) throw new Error(`bad relay address ${addr}`);
+  return { host: m[1], port: Number(m[2] || process.env.MOVER_PORT || DEFAULT_PORT) };
+}
+
+async function openRelay(addr) {
+  const { host, port } = parseRelay(addr);
+  const sock = connect({ host, port });
+  sock.setNoDelay(true);
+  sock.setKeepAlive(true, 30000);
+  await Promise.race([
+    once(sock, 'connect'),
+    new Promise((_, rej) => setTimeout(() => rej(new Error(`cannot reach the relay at ${host}:${port} (is the phone app running and this Mac on its network?)`)), 10000)),
+  ]).catch((e) => { sock.destroy(); throw e.code ? new Error(`cannot reach the relay at ${host}:${port}: ${e.code}`) : e; });
+  return { sock, rd: new Reader(sock) };
+}
+
+function relayError(line) {
+  const why = line.replace(/^ERR\s*/, '');
+  const hints = {
+    'not-paired': 'this Mac is not approved on the phone yet; run: mover pair --relay <phone-ip>',
+    denied: 'the phone denied the pairing request',
+    timeout: 'nobody answered on the phone in time',
+    busy: 'another transfer to that Mac is running',
+  };
+  return new Error(hints[why] || `relay refused: ${why}`);
+}
+
+export async function pair(addr, id) {
+  const { sock, rd } = await openRelay(addr);
+  sock.write(`MOVER2 PAIR ${b64(Buffer.from(id.name))} ${b64(id.pub)}\n`);
+  log(`asked the phone to pair "${id.name}". On the phone, approve it if it shows check number ${checkNumber(id.pub)}.`);
+  const line = await rd.line();
+  sock.destroy();
+  if (!line.startsWith('OK')) throw relayError(line);
+  return line.slice(3).trim();
+}
+
+async function authenticate(addr, id, role, peerFp) {
+  const { sock, rd } = await openRelay(addr);
+  sock.write(`MOVER2 AUTH ${role} ${b64(id.pub)}${peerFp ? ` ${peerFp}` : ''}\n`);
+  let line = await rd.line();
+  if (!line.startsWith('CHAL ')) { sock.destroy(); throw relayError(line); }
+  const chal = unb64(line.slice(5));
+  const sig = sign('sha256', Buffer.concat([Buffer.from('mover2-relay|'), chal]), id.privateKey);
+  sock.write(`SIG ${b64(sig)}\n`);
+  line = await rd.line();
+  if (line === 'WAIT') { if (role === 'recv') log('paired and waiting for the other Mac...'); line = await rd.line(); }
+  if (!line.startsWith('OK ')) { sock.destroy(); throw relayError(line); }
+  const [, peerName, peerPub] = line.split(' ');
+  return { sock, rd, peer: { name: unb64(peerName).toString('utf8'), pub: unb64(peerPub) } };
+}
+
+// ---------- end-to-end channel ----------
+
+function frameKey(secret, salt, info) {
+  return Buffer.from(hkdfSync('sha256', secret, salt, info, 32));
+}
+
+function nonce(ctr) {
+  const n = Buffer.alloc(12);
+  n.writeBigUInt64BE(BigInt(ctr), 4);
+  return n;
+}
+
+export class Channel {
+  constructor(sock, rd, sendKey, recvKey) {
+    Object.assign(this, { sock, rd, sendKey, recvKey, sendCtr: 0, recvCtr: 0, chain: Promise.resolve() });
+  }
+
+  /** Mutual authentication with the peer's paired key, then ephemeral ECDH. */
+  static async establish(sock, rd, id, peer, role) {
+    const ecdh = createECDH('prime256v1');
+    const eph = ecdh.generateKeys();
+    const sig = sign('sha256', Buffer.concat([Buffer.from(`mover2-e2e|${role}|`), eph]), id.privateKey);
+    const hello = Buffer.alloc(4);
+    hello.writeUInt16BE(eph.length, 0); hello.writeUInt16BE(sig.length, 2);
+    sock.write(Buffer.concat([hello, eph, sig]));
+    const h = await rd.exact(4);
+    const peerEph = await rd.exact(h.readUInt16BE(0));
+    const peerSig = await rd.exact(h.readUInt16BE(2));
+    const peerRole = role === 'send' ? 'recv' : 'send';
+    const peerKey = createPublicKey({ key: peer.pub, format: 'der', type: 'spki' });
+    if (!verify('sha256', Buffer.concat([Buffer.from(`mover2-e2e|${peerRole}|`), peerEph]), peerKey, peerSig)) {
+      throw new Error('the other Mac failed to prove its paired key; stopping');
+    }
+    const secret = ecdh.computeSecret(peerEph);
+    const salt = role === 'send' ? Buffer.concat([eph, peerEph]) : Buffer.concat([peerEph, eph]);
+    const s2r = frameKey(secret, salt, 'mover2 send->recv');
+    const r2s = frameKey(secret, salt, 'mover2 recv->send');
+    const ch = role === 'send' ? new Channel(sock, rd, s2r, r2s) : new Channel(sock, rd, r2s, s2r);
+    await ch.send(F.HELLO, Buffer.from('mover2'));
+    const { type, payload } = await ch.recv();
+    if (type !== F.HELLO || payload.toString() !== 'mover2') throw new Error('handshake failed');
+    return ch;
+  }
+
+  send(type, payload = Buffer.alloc(0)) {
+    const run = async () => {
+      for (let off = 0; ; off += MAX_PAYLOAD) {
+        const part = payload.subarray(off, off + MAX_PAYLOAD);
+        const c = createCipheriv('aes-256-gcm', this.sendKey, nonce(this.sendCtr++));
+        const body = Buffer.concat([c.update(Buffer.from([type])), c.update(part), c.final(), c.getAuthTag()]);
+        const hdr = Buffer.alloc(4); hdr.writeUInt32BE(body.length, 0);
+        await writeAll(this.sock, Buffer.concat([hdr, body]));
+        if (off + MAX_PAYLOAD >= payload.length) return;
+      }
+    };
+    this.chain = this.chain.then(run);
+    return this.chain;
+  }
+
+  async recv() {
+    const n = (await this.rd.exact(4)).readUInt32BE(0);
+    if (n < 17 || n > MAX_PAYLOAD + 17) throw new Error(`bad frame length ${n}`);
+    const body = await this.rd.exact(n);
+    const d = createDecipheriv('aes-256-gcm', this.recvKey, nonce(this.recvCtr++));
+    d.setAuthTag(body.subarray(n - 16));
+    let plain;
+    try { plain = Buffer.concat([d.update(body.subarray(0, n - 16)), d.final()]); } catch {
+      throw new Error('a frame failed authentication; the stream was altered');
+    }
+    return { type: plain[0], payload: plain.subarray(1) };
+  }
+}
+
+// ---------- receiver: what the sender may run here ----------
+
+const SAFE_LONG = new Set([
+  '--server', '--partial', '--dirs', '--numeric-ids', '--size-only', '--ignore-existing', '--existing',
+  '--ignore-times', '--whole-file', '--inplace', '--append', '--compress', '--times', '--perms', '--owner',
+  '--group', '--devices', '--specials', '--links', '--recursive', '--verbose', '--one-file-system',
+  '--hard-links', '--sparse', '--omit-dir-times', '--delay-updates', '--checksum', '--update', '--dry-run',
+  '--executability', '--xattrs', '--acls', '--safe-links', '--copy-links', '--copy-dirlinks', '--keep-dirlinks',
+]);
+const SAFE_LONG_VALUE = /^--(modify-window|max-size|min-size|timeout|block-size|protocol|compress-level)=[\w.]+$/;
+const DELETE_LONG = /^--(delete|delete-before|delete-during|delete-after|delete-delay|delete-excluded)$/;
+
+/** Returns the argv to run, or throws with the reason the sender's command was refused. */
+export function validateServerArgs(argv, root, { allowDelete = false } = {}) {
+  if (argv[0] !== 'rsync' || argv[1] !== '--server') throw new Error(`refused command: ${argv.slice(0, 2).join(' ')}`);
+  const out = ['--server'];
+  let i = 2;
+  for (; i < argv.length && argv[i] !== '.'; i++) {
+    const a = argv[i];
+    if (a === '--sender') throw new Error('refused: the other Mac asked to read files from this one');
+    if (SAFE_LONG.has(a) || SAFE_LONG_VALUE.test(a)) { out.push(a); continue; }
+    if (DELETE_LONG.test(a)) {
+      if (!allowDelete) throw new Error(`refused ${a}: start the receiver with --allow-delete to let the sender delete files here`);
+      out.push(a); continue;
+    }
+    if (/^-[A-Za-z.]+$/.test(a) && !/[TM]/.test(a)) { out.push(a); continue; }
+    throw new Error(`refused option ${a}`);
+  }
+  if (argv[i] !== '.' || i + 1 >= argv.length) throw new Error('refused: no destination');
+  out.push('.');
+  const rootAbs = resolve(root);
+  for (const dest of argv.slice(i + 1)) {
+    const expanded = dest === '~' ? homedir() : dest.startsWith('~/') ? join(homedir(), dest.slice(2)) : dest;
+    const abs = isAbsolute(expanded) ? resolve(expanded) : resolve(rootAbs, expanded);
+    const rel = relative(rootAbs, abs);
+    if (rel.startsWith('..') || isAbsolute(rel)) throw new Error(`refused destination ${dest}: outside ${rootAbs}`);
+    out.push(abs + (dest.endsWith('/') && !abs.endsWith('/') ? '/' : ''));
+  }
+  return out;
+}
+
+async function serveOne(addr, id, opts) {
+  const { sock, rd, peer } = await authenticate(addr, id, 'recv');
+  const ch = await Channel.establish(sock, rd, id, peer, 'recv');
+  log(`connected to "${peer.name}" (check ${checkNumber(peer.pub)})`);
+  const first = await ch.recv();
+  if (first.type !== F.CMD) throw new Error('protocol: expected a command');
+  const argv = first.payload.toString('utf8').split('\0');
+  let args;
+  try { args = validateServerArgs(argv, opts.root, opts); } catch (e) {
+    await ch.send(F.STDERR, Buffer.from(`mover (receiver): ${e.message}\n`));
+    await ch.send(F.EXIT, Buffer.from([0, 0, 0, 1]));
+    sock.end();
+    throw e;
+  }
+  log(`running rsync into ${args[args.length - 1]}`);
+  const child = spawn(RSYNC, args, { cwd: resolve(opts.root), stdio: ['pipe', 'pipe', 'pipe'] });
+  const outDone = (async () => { for await (const b of child.stdout) await ch.send(F.DATA, b); })();
+  const errDone = (async () => { for await (const b of child.stderr) { process.stderr.write(b); await ch.send(F.STDERR, b); } })();
+  const exited = once(child, 'exit');
+  const pump = (async () => {
+    for (;;) {
+      const { type, payload } = await ch.recv();
+      if (type === F.DATA) await writeAll(child.stdin, payload);
+      else if (type === F.EOF) { child.stdin.end(); return; }
+      else throw new Error(`protocol: unexpected frame ${type}`);
+    }
+  })();
+  pump.catch((e) => { log(`connection lost: ${e.message}`); child.kill('SIGTERM'); });
+  const [code, signal] = await exited;
+  await Promise.allSettled([outDone, errDone]);
+  const status = code ?? (signal ? 128 : 1);
+  const b = Buffer.alloc(4); b.writeUInt32BE(status, 0);
+  await ch.send(F.EXIT, b).catch(() => {});
+  sock.end();
+  log(`rsync finished with status ${status}`);
+  return status;
+}
+
+export async function receive(addr, id, opts) {
+  for (;;) {
+    try {
+      await serveOne(addr, id, opts);
+    } catch (e) {
+      log(e.message);
+      if (/not approved|denied/.test(e.message)) throw e;
+      await new Promise((r) => setTimeout(r, 2000));
+    }
+    if (opts.once) return;
+  }
+}
+
+// ---------- sender side: rsync's remote shell ----------
+
+async function rsh(host, cmd, id) {
+  const addr = process.env.MOVER_RELAY || host;
+  const { sock, rd, peer } = await authenticate(addr, id, 'send', process.env.MOVER_PEER);
+  const ch = await Channel.establish(sock, rd, id, peer, 'send');
+  if (!process.env.MOVER_QUIET) log(`connected to "${peer.name}" (check ${checkNumber(peer.pub)})`);
+  await ch.send(F.CMD, Buffer.from(cmd.join('\0')));
+  (async () => {
+    for await (const b of process.stdin) await ch.send(F.DATA, b);
+    await ch.send(F.EOF);
+  })().catch((e) => log(`send failed: ${e.message}`));
+  for (;;) {
+    const { type, payload } = await ch.recv();
+    if (type === F.DATA) await writeAll(process.stdout, payload);
+    else if (type === F.STDERR) process.stderr.write(payload);
+    else if (type === F.EXIT) {
+      sock.end();
+      await new Promise((r) => process.stdout.write('', r));
+      return payload.readUInt32BE(0);
+    } else throw new Error(`protocol: unexpected frame ${type}`);
+  }
+}
+
+function send(addr, args) {
+  if (args.length < 2) throw new Error('usage: mover send --relay IP [rsync options] SRC... DEST');
+  const { host, port } = parseRelay(addr);
+  const self = fileURLToPath(import.meta.url);
+  if (/\s/.test(process.execPath + self)) throw new Error('node or mover.mjs sits in a path with spaces; move it');
+  const dest = args[args.length - 1];
+  const rsyncArgs = ['-e', `${process.execPath} ${self} rsh`, ...args.slice(0, -1), `${host}:${dest}`];
+  const child = spawn(RSYNC, rsyncArgs, {
+    stdio: 'inherit',
+    env: { ...process.env, MOVER_RELAY: `${host}:${port}` },
+  });
+  return once(child, 'exit').then(([code]) => code ?? 1);
+}
+
+// ---------- CLI ----------
+
+const USAGE = `mover: copy files between two Macs through the phone relay.
+
+  mover id                                 show this Mac's name and check number
+  mover pair --relay PHONE_IP              ask the phone to approve this Mac (once per Mac)
+  mover recv --relay PHONE_IP [--root DIR] [--allow-delete] [--once]
+                                           on the new Mac: accept transfers into DIR (default: home)
+  mover send --relay PHONE_IP [--peer FP] [rsync options] SRC... DEST
+                                           on the old Mac: rsync SRC to DEST on the receiving Mac
+                                           (DEST is relative to the receiver's --root)
+
+Options: --name NAME sets the name the phone shows. Port defaults to ${DEFAULT_PORT} (PHONE_IP:PORT to change).
+Example: mover send --relay 192.168.43.1 -a --partial ~/Gitlab/ Gitlab/`;
+
+function takeOpt(args, name, hasValue = true) {
+  const i = args.indexOf(name);
+  if (i < 0) return undefined;
+  const v = hasValue ? args[i + 1] : true;
+  args.splice(i, hasValue ? 2 : 1);
+  return v;
+}
+
+export async function main(argv) {
+  const [cmd, ...rest] = argv;
+  if (cmd === 'rsh') {
+    const [host, ...remote] = rest;
+    return rsh(host, remote, loadIdentity());
+  }
+  const args = [...rest];
+  const name = takeOpt(args, '--name');
+  const id = loadIdentity(name);
+  switch (cmd) {
+    case 'id':
+      console.log(`${id.name}\ncheck number: ${checkNumber(id.pub)}\nfingerprint:  ${fingerprint(id.pub)}`);
+      return 0;
+    case 'pair': {
+      const relayName = await pair(takeOpt(args, '--relay'), id);
+      log(`approved by ${relayName || 'the phone'}`);
+      return 0;
+    }
+    case 'recv': {
+      const relay = takeOpt(args, '--relay');
+      const opts = {
+        root: takeOpt(args, '--root') || homedir(),
+        allowDelete: !!takeOpt(args, '--allow-delete', false),
+        once: !!takeOpt(args, '--once', false),
+      };
+      log(`this Mac is "${id.name}" (check ${checkNumber(id.pub)}); files land under ${resolve(opts.root)}`);
+      await receive(relay, id, opts);
+      return 0;
+    }
+    case 'send': {
+      const relay = takeOpt(args, '--relay');
+      const peer = takeOpt(args, '--peer');
+      if (peer) process.env.MOVER_PEER = peer;
+      if (args[0] === '--') args.shift();
+      return send(relay, args);
+    }
+    default:
+      console.log(USAGE);
+      return cmd ? 2 : 0;
+  }
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main(process.argv.slice(2)).then(
+    (code) => process.exit(code),
+    (e) => { log(e.message); process.exit(255); },
+  );
+}
