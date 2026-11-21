@@ -62,7 +62,10 @@ old Mac ──out──▶  phone relay  ◀──out── new Mac
    ```
    Use `-rlptgoH`, not `-a`: macOS's rsync stops on sockets, which `-a` includes. `SRC/` sends
    the folder's contents, `SRC` the folder itself, in every mode.
-5. **Background agents:** `mover launchd-snapshot` on the old Mac, `mover launchd-restore`
+5. **Apps and databases:** the old Mac writes a private install list and database dumps to
+   `~/mac-mover-dumps`; on the new Mac Claude installs from that list and loads the dumps into a
+   fresh MySQL LTS (runbook step 6). Passwords are typed by you, never given to Claude.
+6. **Background agents:** `mover launchd-snapshot` on the old Mac, `mover launchd-restore`
    (dry run, then `--apply`) on the new one once its tools are installed.
 
 Progress (`done / total  %  rate  ETA`) shows on the sending Mac and in the phone app. On the

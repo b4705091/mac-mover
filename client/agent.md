@@ -85,10 +85,38 @@ status, size and time. A status other than 0 is the old Mac's to retry; it resum
 
 The old Mac ends the move with a note: the receiver prints `note from "<old Mac>": move complete: …`.
 When you see it, check `received` shows status 0 for the items the note names, tell the person
-what arrived (items, total size), stop the receiver, and suggest the next setup steps. Until that
+what arrived (items, total size), stop the receiver, and go on to step 6. Until that
 note arrives, keep the receiver running even when it looks idle: the old Mac may be between items.
 
-## 6. Background agents (after the person's tools are installed)
+## 6. Install apps, runtimes and databases
+
+If `~/mac-mover-dumps/apps.md` arrived, it is the person's install list from the old Mac. It is
+private: read it here, never copy it anywhere else. Show its groups as a plan and ask once which
+to install now; the person may have granted admin rights for the move, or may not.
+
+- **"From IT" group:** never install it yourself; the company's self-service portal does.
+- **Homebrew:** if `/opt/homebrew/bin/brew` is missing, give the person the install command from
+  brew.sh to run in their own Terminal: it asks for their password, which you never type or ask
+  for. Then install the listed formulae and casks, one `brew install` (or `--cask`) per group,
+  and carry on past a failed item, collecting the failures for the report.
+- **Runtimes:** the list names the version to install; old versions it marks as not needed stay
+  out. Node is already done (step 1). Prefer the user-level route the list gives (sdkman, a
+  tarball in `~/.local`) when there is no admin right.
+- **Editor and Python environments:** `code --install-extension <id>` for each line of
+  `vscode-extensions.txt`; `conda env create -f <file>` for each `conda-*.yml`.
+- **MySQL:** install the current LTS, start it, and let the person set the new root password
+  themselves (`mysql_secure_installation`, or the installer's prompt). They then save it with
+  `mysql_config_editor set --login-path=root -u root -p`, typed by them. Load the accounts
+  first, then the data:
+  `mysql --login-path=root < ~/mac-mover-dumps/mysql-users-<date>.sql` and
+  `gunzip -c ~/mac-mover-dumps/mysql-<date>.sql.gz | mysql --login-path=root`.
+  Accounts in `-- NEW PASSWORD:` comment lines were left out: name them to the person, who creates
+  each with a password of their choosing in their own session and then runs its commented grants.
+  Never ask for any password in chat.
+
+Report what was installed, what failed (with its error) and what is left to the person or IT.
+
+## 7. Background agents (after the person's tools are installed)
 
 If `~/mac-mover-dumps/launchd-state.json` arrived, the old Mac's own launch agents came with it.
 Run `~/.local/bin/node ~/.local/share/mac-mover/mover.mjs launchd-restore` (a dry run) and show

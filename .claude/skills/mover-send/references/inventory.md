@@ -29,8 +29,9 @@ A database's own files are tied to its exact version and are usually unreadable 
   `mysqldump --databases <dbs> --single-transaction --routines --triggers --events | gzip > ~/mac-mover-dumps/mysql-<date>.sql.gz`,
   and the accounts separately as `SHOW CREATE USER` + `SHOW GRANTS` statements for each non-system
   user into `~/mac-mover-dumps/mysql-users-<date>.sql`; every account except root moves this way,
-  and the new server keeps its own root. Accounts on `mysql_native_password` need a new password
-  on 8.4 LTS, where that plugin is off by default: list them for the user.
+  and the new server keeps its own root. Accounts on `mysql_native_password` cannot be created on
+  8.4 LTS, where that plugin is off: write their statements as `-- NEW PASSWORD:` comment lines
+  in the same file instead, and list the accounts for the user.
 - **Who runs the dump.** Not root: the user creates a read-only dump account once, typing the root
   password themselves at the `-p` prompt, then saves its password for the commands:
   ```sql
