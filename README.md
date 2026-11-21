@@ -52,14 +52,26 @@ old Mac ──out──▶  phone relay  ◀──out── new Mac
    curl --noproxy '*' -fsSO http://<phone-ip>:7177/mover.mjs   # skip the corporate proxy
    node mover.mjs pair --relay <phone-ip>     # approve on the phone
    ```
-3. **New Mac:** `node mover.mjs recv --relay <phone-ip>` and leave it running.
-4. **Old Mac:** one `send` per folder; `DEST` is relative to the new Mac's home.
+3. **New Mac:** `node mover.mjs recv --relay <phone-ip> --parallel 4` and leave it running.
+4. **Old Mac:** per folder, a fast first copy, then an rsync pass that fills gaps, resumes after
+   an interruption and restores created dates. `DEST` is relative to the new Mac's home.
    ```bash
-   node mover.mjs send --relay <phone-ip> -a --partial --exclude node_modules ~/Projects/ Projects/
+   node mover.mjs send --relay <phone-ip> --tar --zip --parallel 4 --exclude node_modules ~/Projects/ Projects/
+   node mover.mjs send --relay <phone-ip> -rlptgoH --partial --zip --keep-created --exclude node_modules ~/Projects/ Projects/
+   node mover.mjs note --relay <phone-ip> "move complete"
    ```
-   Re-run the same command after an interruption; files already copied are skipped.
+   Use `-rlptgoH`, not `-a`: macOS's rsync stops on sockets, which `-a` includes. `SRC/` sends
+   the folder's contents, `SRC` the folder itself, in every mode.
+5. **Background agents:** `mover launchd-snapshot` on the old Mac, `mover launchd-restore`
+   (dry run, then `--apply`) on the new one once its tools are installed.
 
-`node mover.mjs` with no arguments prints the full usage.
+Progress (`done / total  %  rate  ETA`) shows on the sending Mac and in the phone app. On the
+new Mac, `mover received` lists what arrived. `node mover.mjs` with no arguments prints the
+full usage.
+
+What moves: files, folders, symlinks, hard links (`-H`), permissions, modified dates, and with
+`--keep-created` created dates. What does not: extended attributes and Finder tags (unless
+`--tar-meta`), ACLs, anything outside the receiver's home, Keychain items, app logins.
 
 ## Develop
 
@@ -88,11 +100,8 @@ java -cp build/relay dev.macmover.relay.DesktopMain --client client/mover.mjs   
 
 ## Not done yet
 
-- The send command's inventory has not run against this Mac's real home folder yet.
-
-- Not yet run on a real phone. The first on-device check: hotspot on, VPN off on
-  the Mac, push 1 GB, record whether it connects and the MB/s.
-- No choice of what to copy: that is the caller's rsync arguments for now.
+- Not yet run on a real phone between two real Macs. The first on-device check: hotspot on,
+  VPN off on the Mac, push 1 GB, record whether it connects and the MB/s.
 - The relay drops a waiting receiver that silently vanished only when a sender
   tries it; the receiver reconnects on its own, so the sender just retries.
 

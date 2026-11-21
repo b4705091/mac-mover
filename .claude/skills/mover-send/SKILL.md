@@ -51,14 +51,15 @@ Run each item in the background, in the planned order. `DEST` is relative to the
 so mirror the path. A folder goes in two passes; a few single files skip pass 1:
 
 ```bash
-# pass 1, first copy: one tar stream, compressed (fastest on many small files)
-node "$M" send --relay <ip> --tar --zip <excludes> "$HOME/Gitlab/" Gitlab/
-# pass 2: rsync fills anything pass 1 missed and resumes after an interruption
-node "$M" send --relay <ip> -rlptgoH --partial --zip <excludes> "$HOME/Gitlab/" Gitlab/
+# pass 1, first copy: 4 compressed tar streams (fastest on many small files)
+node "$M" send --relay <ip> --tar --zip --parallel 4 <excludes> "$HOME/Projects/" Projects/
+# pass 2: rsync fills anything pass 1 missed, resumes after an interruption, sets created dates
+node "$M" send --relay <ip> -rlptgoH --partial --zip --keep-created <excludes> "$HOME/Projects/" Projects/
 ```
 
-- Measured on a 69,000-file repo: tar 47 MB/s against rsync's 28 MB/s, and with `--zip`
-  25 % fewer bytes cross the phone, which wins once its Wi-Fi is the limit. Every copy was exact.
+- Measured on a 69,000-file, 1.1 GB repo through a relay capped at 25 MB/s (a phone hotspot):
+  4 compressed tar streams 37 s, one stream 44 s, rsync 49 s; uncapped, 4 tar streams reach
+  59 MB/s. Every copy was checksum-identical. The receiver must run with `--parallel 4`.
 - Pass 1 can only start the folder: if it fails partway, go straight to pass 2, never rerun pass 1.
 - Use `-rlptgoH`, not `-a`: `-a` includes special files, and macOS's rsync stops on sockets
   (git's `fsmonitor--daemon.ipc`). Finder tags and other extended attributes are not moved
