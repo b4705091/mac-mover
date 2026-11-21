@@ -41,6 +41,10 @@ show one table: what goes, what is skipped and why, the size. Ask once with AskU
 (copy as planned / change the list). Secrets in the inventory's ask-first group get their own
 yes/no question each; never include them in a bulk yes.
 
+Save the agreed plan (items, excludes, decisions such as volumes left behind) to
+`~/.config/mac-mover/plan.md` and reuse it on reruns. It is the user's private list: never write
+it, or any path, name or decision of theirs, into this repository.
+
 ## 3. Send
 
 Run each item in the background, in the planned order. `DEST` is relative to the new Mac's home,
@@ -57,8 +61,10 @@ node "$M" send --relay <ip> -rlptgoH --partial --zip <excludes> "$HOME/Gitlab/" 
   25 % fewer bytes cross the phone, which wins once its Wi-Fi is the limit. Every copy was exact.
 - Pass 1 can only start the folder: if it fails partway, go straight to pass 2, never rerun pass 1.
 - Use `-rlptgoH`, not `-a`: `-a` includes special files, and macOS's rsync stops on sockets
-  (git's `fsmonitor--daemon.ipc`). `--tar-meta` keeps Finder tags and other extended attributes,
-  at a third of the speed; use it only for folders the user says carry tags.
+  (git's `fsmonitor--daemon.ipc`). Finder tags and other extended attributes are not moved: the
+  user does not use them (`--tar-meta` would keep them, at a third of the speed).
+- Modified dates move with the files; created dates become the modified date (`--keep-created`
+  is not built yet).
 
 - `send` first dry-runs to find what the new Mac still lacks (`N files, X GB to send`), then logs
   `done / total  %  rate  ETA` every 10 s, and `sent X in T, R/s` at the end. Read that log to

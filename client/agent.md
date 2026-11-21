@@ -85,3 +85,11 @@ The old Mac ends the move with a note: the receiver prints `note from "<old Mac>
 When you see it, check `received` shows status 0 for the items the note names, tell the person
 what arrived (items, total size), stop the receiver, and suggest the next setup steps. Until that
 note arrives, keep the receiver running even when it looks idle: the old Mac may be between items.
+
+## 6. Background agents (after the person's tools are installed)
+
+If `~/mac-mover-dumps/launchd-state.json` arrived, the old Mac's own launch agents came with it.
+Run `~/.local/bin/node ~/.local/share/mac-mover/mover.mjs launchd-restore` (a dry run) and show
+the person its list: `start` lines will be started, `off` lines disabled as they were, `wait` lines
+need a program or Homebrew formula installed first. Run it again with `--apply` only after they
+say yes; rerun it later for the `wait` lines once those are installed.

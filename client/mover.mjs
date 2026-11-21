@@ -7,7 +7,7 @@ import {
   createCipheriv, createDecipheriv, createHash, createPrivateKey, createPublicKey,
   createECDH, generateKeyPairSync, hkdfSync, randomBytes, sign, verify,
 } from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import {
   appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync,
@@ -637,6 +637,86 @@ async function sendTar(addr, args, opts) {
   }
 }
 
+// ---------- launchd: the user's own agents and whether each was running ----------
+
+const LAUNCHCTL = process.env.MOVER_LAUNCHCTL || '/bin/launchctl';
+const agentsDir = () => process.env.MOVER_LAUNCH_AGENTS || join(homedir(), 'Library', 'LaunchAgents');
+const uid = () => process.getuid();
+// Agents that apps reinstall on their own when they are installed on the new Mac.
+const VENDOR = /^com\.(google|microsoft|apple|adobe|zoom|docker|jetbrains|spotify|dropbox)\./i;
+
+function readPlist(file) {
+  return JSON.parse(execFileSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', file], { encoding: 'utf8' }));
+}
+
+function launchctl(args) {
+  try { return { ok: true, out: execFileSync(LAUNCHCTL, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }) }; } catch (e) {
+    return { ok: false, out: `${e.stdout || ''}${e.stderr || ''}` };
+  }
+}
+
+/** One record per plist in ~/Library/LaunchAgents: what it runs, its kind, loaded, disabled. */
+export function launchdSnapshot() {
+  const dir = agentsDir();
+  const disabledOut = launchctl(['print-disabled', `gui/${uid()}`]).out;
+  const disabled = new Set([...disabledOut.matchAll(/"([^"]+)" => (?:disabled|true)/g)].map((m) => m[1]));
+  const agents = [];
+  for (const file of existsSync(dir) ? readdirSync(dir).filter((f) => f.endsWith('.plist')).sort() : []) {
+    let p;
+    try { p = readPlist(join(dir, file)); } catch { agents.push({ file, error: 'unreadable plist' }); continue; }
+    const label = p.Label || file.replace(/\.plist$/, '');
+    const program = p.Program || (Array.isArray(p.ProgramArguments) ? p.ProgramArguments[0] : '') || '';
+    const kind = /^homebrew\.mxcl\./.test(label) ? 'brew' : VENDOR.test(label) ? 'vendor' : 'custom';
+    agents.push({
+      file, label, kind, program,
+      formula: kind === 'brew' ? label.replace(/^homebrew\.mxcl\./, '') : undefined,
+      loaded: launchctl(['print', `gui/${uid()}/${label}`]).ok,
+      disabled: disabled.has(label),
+    });
+  }
+  return { taken: new Date().toISOString(), host: hostname(), agents };
+}
+
+/** What restoring each agent takes on this Mac; with apply, does the launchctl and brew steps. */
+export function launchdRestore(state, { apply = false } = {}) {
+  const dir = agentsDir();
+  const lines = [];
+  for (const a of state.agents) {
+    if (a.error) { lines.push(`skip   ${a.file}: ${a.error} on the old Mac`); continue; }
+    if (a.kind === 'vendor') { lines.push(`skip   ${a.label}: its app sets it up when installed`); continue; }
+    if (a.kind === 'brew') {
+      if (!a.loaded) { lines.push(`skip   ${a.label}: brew service was stopped`); continue; }
+      const brew = ['/opt/homebrew/bin/brew', '/usr/local/bin/brew'].find((b) => existsSync(b));
+      const has = brew && (() => { try { execFileSync(brew, ['list', '--formula', a.formula], { stdio: 'ignore' }); return true; } catch { return false; } })();
+      if (!has) { lines.push(`wait   ${a.label}: install it, then: brew services start ${a.formula}`); continue; }
+      if (launchctl(['print', `gui/${uid()}/${a.label}`]).ok) { lines.push(`ok     ${a.label}: already running`); continue; }
+      if (apply) execFileSync(brew, ['services', 'start', a.formula], { stdio: 'ignore' });
+      lines.push(`${apply ? 'done ' : 'start'}  ${a.label}: brew services start ${a.formula}`);
+      continue;
+    }
+    const plist = join(dir, a.file);
+    if (!existsSync(plist)) { lines.push(`wait   ${a.label}: ${plist} not copied yet`); continue; }
+    if (a.disabled) {
+      if (apply) launchctl(['disable', `gui/${uid()}/${a.label}`]);
+      lines.push(`${apply ? 'done ' : 'off  '}  ${a.label}: disabled, as on the old Mac`);
+      continue;
+    }
+    if (!a.loaded) { lines.push(`ok     ${a.label}: copied, left stopped, as on the old Mac`); continue; }
+    if (a.program && a.program.startsWith('/') && !existsSync(a.program)) {
+      lines.push(`wait   ${a.label}: its program is missing: ${a.program}`);
+      continue;
+    }
+    if (launchctl(['print', `gui/${uid()}/${a.label}`]).ok) { lines.push(`ok     ${a.label}: already running`); continue; }
+    if (apply) {
+      const r = launchctl(['bootstrap', `gui/${uid()}`, plist]);
+      lines.push(r.ok ? `done   ${a.label}: started` : `error  ${a.label}: ${r.out.trim()}`);
+    } else {
+      lines.push(`start  ${a.label}: launchctl bootstrap gui/${uid()} ${plist}`);
+    }
+  }
+  return lines;
+}
+
 // ---------- CLI ----------
 
 const USAGE = `mover: copy files between two Macs through the phone relay.
@@ -654,6 +734,10 @@ const USAGE = `mover: copy files between two Macs through the phone relay.
       --no-progress  skip the dry-run scan and the progress line
   mover note --relay PHONE_IP TEXT         leave a message in the receiving Mac's log ("move complete")
   mover received [--last N]                on the receiving Mac: what arrived, with status and size
+  mover launchd-snapshot [--out FILE]      old Mac: record ~/Library/LaunchAgents and which run
+                                           (default ~/mac-mover-dumps/launchd-state.json)
+  mover launchd-restore [--from FILE] [--apply]
+                                           new Mac: start what ran before, disable what was disabled
 
 Options: --name NAME sets the name the phone shows. Port defaults to ${DEFAULT_PORT} (PHONE_IP:PORT to change).
 Example: mover send --relay 192.168.43.1 -a --partial ~/Gitlab/ Gitlab/`;
@@ -711,6 +795,24 @@ export async function main(argv) {
       const ch = await Channel.establish(sock, rd, id, peer, 'send');
       await ch.send(F.CMD, Buffer.from(JSON.stringify({ kind: 'note', text })));
       return drainReplies(ch, sock);
+    }
+    case 'launchd-snapshot': {
+      // Old Mac: record each user agent and whether it runs, to send with the files.
+      const out = takeOpt(args, '--out') || join(homedir(), 'mac-mover-dumps', 'launchd-state.json');
+      const snap = launchdSnapshot();
+      mkdirSync(resolve(out, '..'), { recursive: true });
+      writeFileSync(out, `${JSON.stringify(snap, null, 2)}\n`);
+      for (const a of snap.agents) console.log(`${(a.kind || '?').padEnd(7)} ${a.loaded ? 'running' : 'stopped'}${a.disabled ? ' disabled' : ''}  ${a.label || a.file}`);
+      log(`saved to ${out}`);
+      return 0;
+    }
+    case 'launchd-restore': {
+      // New Mac, after the files and tools are in place: dry run unless --apply.
+      const file = takeOpt(args, '--from') || join(homedir(), 'mac-mover-dumps', 'launchd-state.json');
+      const apply = !!takeOpt(args, '--apply', false);
+      for (const l of launchdRestore(JSON.parse(readFileSync(file, 'utf8')), { apply })) console.log(l);
+      if (!apply) log('dry run: add --apply to do the start / off steps');
+      return 0;
     }
     case 'received': {
       // What this Mac has received, newest last, from the journal recv keeps.

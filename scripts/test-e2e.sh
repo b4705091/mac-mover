@@ -194,6 +194,37 @@ REC=$($B $MOVER received)
 echo "$REC" | grep -q 'old-mac  note: move complete: 3 items' && echo "$REC" | grep -qE 'rsync .*prog/ status 0, 30 MB' \
   && ok "mover received lists transfers and the note" || { bad "mover received"; echo "$REC"; }
 
+# launchd snapshot and restore against a fake launchctl and a scratch LaunchAgents folder
+LA="$(cd "$WORK" && pwd)/LaunchAgents"; mkdir -p "$LA"
+mkplist() { # label program
+  printf '<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>Label</key><string>%s</string><key>ProgramArguments</key><array><string>%s</string></array></dict></plist>\n' "$1" "$2" > "$LA/$1.plist"
+}
+mkplist my.runs /bin/sh; mkplist my.stopped /bin/sh; mkplist my.off /bin/sh; mkplist my.noprog /nonexistent/tool; mkplist com.google.updater /bin/sh
+cat > "$WORK/fake-launchctl" <<'EOF'
+#!/bin/sh
+echo "$*" >> "$FAKE_LOG"
+case "$1" in
+  print-disabled) printf '\t"my.off" => disabled\n'; exit 0 ;;
+  print) for l in $FAKE_LOADED; do [ "$2" = "gui/$(id -u)/$l" ] && exit 0; done; exit 113 ;;
+  *) exit 0 ;;
+esac
+EOF
+chmod +x "$WORK/fake-launchctl"
+LENV="env MOVER_LAUNCHCTL=$WORK/fake-launchctl MOVER_LAUNCH_AGENTS=$LA FAKE_LOG=$WORK/launchctl.log"
+$LENV FAKE_LOADED="my.runs my.noprog com.google.updater" $MOVER launchd-snapshot --out "$WORK/ld.json" >/dev/null 2>&1
+perl -MJSON::PP -0ne '$j=decode_json($_); %s=map{$_->{label}=>($_->{kind}.($_->{loaded}?"+run":"").($_->{disabled}?"+off":""))}@{$j->{agents}}; print join(",",map{"$_=$s{$_}"}sort keys %s)' "$WORK/ld.json" > "$WORK/ld.sum"
+[ "$(cat "$WORK/ld.sum")" = "com.google.updater=vendor+run,my.noprog=custom+run,my.off=custom+off,my.runs=custom+run,my.stopped=custom" ] \
+  && ok "launchd snapshot records kind, running and disabled" || { bad "launchd snapshot"; cat "$WORK/ld.sum"; }
+: > "$WORK/launchctl.log"
+OUT=$($LENV FAKE_LOADED="" $MOVER launchd-restore --from "$WORK/ld.json" 2>&1)
+grep -qE '^(bootstrap|disable)' "$WORK/launchctl.log" && bad "dry run changed launchd" || ok "launchd restore dry run changes nothing"
+OUT=$($LENV FAKE_LOADED="" $MOVER launchd-restore --from "$WORK/ld.json" --apply 2>&1)
+grep -q "^bootstrap gui/$(id -u) $LA/my.runs.plist" "$WORK/launchctl.log" && grep -q "^disable gui/$(id -u)/my.off" "$WORK/launchctl.log" \
+  && ! grep -qE 'my.stopped|my.noprog|com.google' <(grep -E '^(bootstrap|disable)' "$WORK/launchctl.log") \
+  && echo "$OUT" | grep -q 'wait   my.noprog: its program is missing' \
+  && ok "launchd restore starts what ran, disables what was off, waits on missing programs, skips vendor agents" \
+  || { bad "launchd restore apply"; echo "$OUT"; cat "$WORK/launchctl.log"; }
+
 echo "---"
 echo "$PASS passed, $FAIL failed"
 [ $FAIL -eq 0 ]

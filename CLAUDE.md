@@ -15,8 +15,12 @@ Macs dial out to (managed Macs accept no inbound connections). Start with `READM
 
 ## Rules that are easy to break
 
-- The relay never sees plaintext. Anything new crossing it goes inside the encrypted channel,
-  and the relay's only security job is the allowlist (signed challenge against an approved key).
+- The repo is shared: no user's paths, folder lists, app names, agent labels, hostnames or
+  decisions go into it, in files or commit messages. Per-user state lives under
+  `~/.config/mac-mover/` (identity, plan, journal) and `~/mac-mover-dumps/`; examples stay generic.
+- The relay never sees file contents: anything new crossing it goes inside the encrypted channel.
+  The only plain facts it gets are the sender's progress hints (total bytes, destination label,
+  compression flag). Its only security job is the allowlist (signed challenge against an approved key).
 - The receiver runs only `rsync --server` into its root: never `--sender`, `--delete` only with
   `--allow-delete`. Extend `SAFE_LONG` in `mover.mjs` only for options that cannot read outside
   or write outside the destination.

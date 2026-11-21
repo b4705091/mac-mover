@@ -12,6 +12,7 @@ large so the useful things land first.
 | `~/.config/` | `mac-mover/` | `mac-mover/` holds this Mac's identity; the new Mac has its own |
 | `~/.claude/` | `plugins/cache/ shell-snapshots/ statsig/ todos/` | Sessions, memory, settings. Send last among Claude items, after other sessions are idle |
 | `~/.codex/` | `cache/ tmp/` | Codex sessions and config |
+| `~/Library/LaunchAgents/` (custom ones only: not `homebrew.mxcl.*`, not vendor `com.google.*` style) and the folders their programs live in under `~/Library/Application Support/` | | First run `node "$M" launchd-snapshot`: it records each agent and whether it runs into `~/mac-mover-dumps/launchd-state.json`, which goes with the dumps. The new Mac restores them last |
 | `~/Library/Application Support/Claude/` (only `claude-code-sessions/`, `claude-code/`, `ccd-session-presets.json`) | | Claude Desktop's Code session list. Ask the user to quit Claude Desktop on the new Mac first |
 | Project folders: `~/Gitlab ~/GitHub ~/Projects ~/ai ~/go/src ~/Documents` (those that exist) | `node_modules/ build/ target/ dist/ .gradle/ .next/ .turbo/ out/ .venv/ __pycache__/ .DS_Store` | Copy repos with their `.git`, so branches, stashes and worktrees come along |
 
@@ -22,15 +23,18 @@ or project paths differ, say that old sessions will not show until the paths mat
 
 A database's own files are tied to its exact version and are usually unreadable to the user.
 
-- **MySQL server** (`/usr/local/mysql`, Homebrew `mysql`): dump to the home folder with
-  `mysqldump --all-databases --single-transaction --routines --triggers --events | gzip > ~/mac-mover-dumps/mysql-<date>.sql.gz`,
-  then send that file. It needs the MySQL password, which only the user enters: ask them to run it
-  with `-p` themselves, or to save it once with `mysql_config_editor set --login-path=dump -u root -p`
-  and then use `--login-path=dump`. Never ask for the password in chat.
-- **Docker volumes** (`docker volume ls`): export a volume whose container is stopped with
-  `docker run --rm -v <vol>:/v:ro -v ~/mac-mover-dumps:/out alpine tar -czf /out/<vol>.tgz -C /v .`
-  and send the file; restore on the new Mac into a new volume the same way. Ask before stopping
-  a running container.
+- **MySQL server** (`/usr/local/mysql`, Homebrew `mysql`): the new Mac gets the current MySQL LTS
+  fresh, so move a logical dump, not the data folder. Dump the application databases only (skip
+  `mysql sys performance_schema information_schema`: system tables differ between versions):
+  `mysqldump --databases <dbs> --single-transaction --routines --triggers --events | gzip > ~/mac-mover-dumps/mysql-<date>.sql.gz`,
+  and the accounts separately as `SHOW CREATE USER` + `SHOW GRANTS` statements for each non-system
+  user into `~/mac-mover-dumps/mysql-users-<date>.sql`. Accounts on `mysql_native_password` need a
+  new password on 8.4 LTS, where that plugin is off by default: list them for the user. The dump
+  needs the MySQL password, which only the user enters: they run it with `-p` themselves, or save
+  it once with `mysql_config_editor set --login-path=dump -u root -p` so commands use
+  `--login-path=dump`. Never ask for the password in chat.
+- **Docker volumes**: not moved by default. Ask about each one before exporting it; a volume whose
+  data the user keeps elsewhere (for example in the local MySQL server) stays behind.
 
 ## Check before copying repos
 
