@@ -96,10 +96,18 @@ class Reader {
   }
 }
 
-async function writeAll(stream, buf) {
-  if (!stream.write(buf)) {
-    await Promise.race([once(stream, 'drain'), once(stream, 'close').then(() => { throw new Error('stream closed'); })]);
-  }
+/** Write with backpressure; rejects, rather than hangs, when the stream is or becomes closed. */
+function writeAll(stream, buf) {
+  return new Promise((resolve, reject) => {
+    if (stream.destroyed || stream.writableEnded) { reject(new Error('stream closed')); return; }
+    const cleanup = () => { stream.off('drain', onDrain); stream.off('close', onClose); stream.off('error', onError); };
+    const onDrain = () => { cleanup(); resolve(); };
+    const onClose = () => { cleanup(); reject(new Error('stream closed')); };
+    const onError = (e) => { cleanup(); reject(e); };
+    stream.on('close', onClose);
+    stream.on('error', onError);
+    if (stream.write(buf)) { cleanup(); resolve(); } else stream.on('drain', onDrain);
+  });
 }
 
 // ---------- relay protocol ----------
@@ -238,7 +246,7 @@ const SAFE_LONG = new Set([
   '--ignore-times', '--whole-file', '--inplace', '--append', '--compress', '--times', '--perms', '--owner',
   '--group', '--devices', '--specials', '--links', '--recursive', '--verbose', '--one-file-system',
   '--hard-links', '--sparse', '--omit-dir-times', '--delay-updates', '--checksum', '--update', '--dry-run',
-  '--executability', '--xattrs', '--acls', '--safe-links', '--copy-links', '--copy-dirlinks', '--keep-dirlinks',
+  '--executability', '--xattrs', '--acls', '--safe-links', '--copy-links', '--copy-dirlinks',
 ]);
 const SAFE_LONG_VALUE = /^--(modify-window|max-size|min-size|timeout|block-size|protocol|compress-level)=[\w.]+$/;
 const DELETE_LONG = /^--(delete|delete-before|delete-during|delete-after|delete-delay|delete-excluded)$/;

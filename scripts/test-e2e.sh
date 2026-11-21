@@ -17,11 +17,17 @@ limit() { perl -e 'alarm shift; exec @ARGV or die' "$@"; }
 
 mkdir -p "$WORK/classes"
 javac --release 11 -d "$WORK/classes" "$ROOT"/relay/src/main/java/dev/macmover/relay/*.java || { echo "javac failed"; exit 1; }
-java -cp "$WORK/classes" dev.macmover.relay.DesktopMain --port "$PORT" --approve auto \
-  --allowlist "$WORK/allow.txt" --client "$ROOT/client/mover.mjs" > "$WORK/relay.log" 2>&1 &
-RELAY_PID=$!
-for i in 1 2 3 4 5 6 7 8 9 10; do grep -q listening "$WORK/relay.log" && break; sleep 0.5; done
-grep -q listening "$WORK/relay.log" && ok "relay starts" || { bad "relay starts"; cat "$WORK/relay.log"; exit 1; }
+start_relay() {
+  java -cp "$WORK/classes" dev.macmover.relay.DesktopMain --port "$PORT" --approve auto \
+    --allowlist "$WORK/allow.txt" --client "$ROOT/client/mover.mjs" >> "$WORK/relay.log" 2>&1 &
+  RELAY_PID=$!
+  for i in 1 2 3 4 5 6 7 8 9 10; do [ "$(grep -c listening "$WORK/relay.log")" -ge "$1" ] && return 0; sleep 0.5; done
+  return 1
+}
+# wait_for COUNT PATTERN FILE SECONDS: until PATTERN occurs at least COUNT times in FILE
+wait_for() { i=0; while [ $i -lt $(($4*2)) ]; do [ "$(grep -c "$2" "$3" 2>/dev/null)" -ge "$1" ] && return 0; sleep 0.5; i=$((i+1)); done; return 1; }
+: > "$WORK/relay.log"
+start_relay 1 && ok "relay starts" || { bad "relay starts"; cat "$WORK/relay.log"; exit 1; }
 
 MOVER="node $ROOT/client/mover.mjs"
 A="env MOVER_HOME=$WORK/a MOVER_NAME=old-mac"
@@ -87,8 +93,53 @@ echo "$OUT" | grep -q "allow-delete" && ok "--delete refused by default" || { ba
 OUT=$(limit 20 $C $MOVER send --relay "$RELAY" -a "$WORK/src/proj/" stolen/ 2>&1)
 echo "$OUT" | grep -q "not approved" && [ ! -e "$WORK/dst/stolen" ] && ok "unpaired Mac refused" || { bad "unpaired Mac refused"; echo "$OUT"; }
 
-# Relay only ever saw ciphertext: the plaintext marker never appears in relay output (sanity) and transfers logged
 grep -q "transfer old-mac -> new-mac started" "$WORK/relay.log" && ok "relay logged the transfer" || bad "relay logged the transfer"
+
+# A paired key with a forged signature gets nothing: verify() is the whole allowlist
+PUB_A=$(MOVER_HOME=$WORK/a node --input-type=module -e "
+  import { loadIdentity } from '$ROOT/client/mover.mjs'; console.log(loadIdentity().pub.toString('base64'));")
+REPLY=$(limit 10 node -e "
+  const s = require('net').connect($PORT, '127.0.0.1', () => s.write('MOVER2 AUTH send $PUB_A\n'));
+  let buf = '';
+  s.on('data', (d) => { buf += d; const lines = buf.split('\n');
+    if (lines[0].startsWith('CHAL') && lines.length > 1 && !s.sent) { s.sent = 1; s.write('SIG ' + Buffer.alloc(70, 1).toString('base64') + '\n'); }
+    if (lines.length > 2) { console.log(lines[1]); s.destroy(); } });")
+[ "$REPLY" = "ERR not-paired" ] && ok "known key with a forged signature refused" || bad "forged signature refused (got: $REPLY)"
+
+# --exclude stays on the sender side (openrsync sends filters in-band, not on the server command line)
+limit 30 $B $MOVER recv --relay "$RELAY" --root "$WORK/dst" --once 2>/dev/null &
+RECV=$!
+sleep 1
+OUT=$(limit 30 $A $MOVER send --relay "$RELAY" -a --partial --exclude 'n1*' "$WORK/src/proj/" excl/ 2>&1)
+wait $RECV
+[ -f "$WORK/dst/excl/sub dir/n2" ] && [ ! -e "$WORK/dst/excl/sub dir/n15" ] && ok "--exclude works" || { bad "--exclude works"; echo "$OUT"; }
+
+# Dropped sender mid-transfer: the receiver must go back to waiting, and a rerun must finish
+mkdir -p "$WORK/dropsrc"
+head -c 400000000 /dev/zero > "$WORK/dropsrc/big.bin"
+limit 120 $B $MOVER recv --relay "$RELAY" --root "$WORK/dst" 2>"$WORK/recv-loop.err" &
+RECV_LOOP=$!
+wait_for 1 "waiting for the other Mac" "$WORK/recv-loop.err" 10
+( limit 60 $A $MOVER send --relay "$RELAY" -a --partial --whole-file "$WORK/dropsrc/" drop/ >/dev/null 2>&1 & )
+wait_for 1 "running rsync into" "$WORK/recv-loop.err" 10
+sleep 0.5
+pkill -f "dropsrc" ; pkill -f "mover.mjs rsh"
+wait_for 2 "waiting for the other Mac" "$WORK/recv-loop.err" 15 && ok "receiver is waiting again after the sender dropped" \
+  || { bad "receiver recovers from a dropped sender"; tail -5 "$WORK/recv-loop.err"; }
+limit 60 $A $MOVER send --relay "$RELAY" -a --partial --whole-file "$WORK/dropsrc/" drop/ 2>/dev/null
+cmp -s "$WORK/dropsrc/big.bin" "$WORK/dst/drop/big.bin" && ok "rerun after a drop completes the file" || bad "rerun after a drop completes the file"
+
+# Relay restart: the waiting receiver reconnects by itself
+WAITS=$(grep -c "waiting for the other Mac" "$WORK/recv-loop.err")
+kill "$RELAY_PID"; wait "$RELAY_PID" 2>/dev/null
+sleep 3
+start_relay 2 || bad "relay restarts"
+wait_for $((WAITS+1)) "waiting for the other Mac" "$WORK/recv-loop.err" 15 && ok "receiver reconnects after a relay restart" \
+  || { bad "receiver reconnects after a relay restart"; tail -5 "$WORK/recv-loop.err"; }
+echo after-restart > "$WORK/src/proj/after.txt"
+limit 30 $A $MOVER send --relay "$RELAY" -a "$WORK/src/proj/after.txt" proj/ 2>/dev/null
+[ "$(cat "$WORK/dst/proj/after.txt" 2>/dev/null)" = "after-restart" ] && ok "transfer works after the relay restart" || bad "transfer after relay restart"
+kill "$RECV_LOOP" 2>/dev/null
 
 echo "---"
 echo "$PASS passed, $FAIL failed"

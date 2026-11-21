@@ -30,7 +30,9 @@ old Mac ──out──▶  phone relay  ◀──out── new Mac
 - **What the sender may do on the receiver.** Only `rsync --server` writing under
   the receiver's `--root` (default: home). Reading files back (`--sender`) is
   refused, and so is `--delete` unless the receiver was started with
-  `--allow-delete`.
+  `--allow-delete`. The destination is checked as a path, so a symlink already
+  inside the root that points elsewhere is still followed; the sender is one of
+  your own paired Macs, so this guards against mistakes, not against an attacker.
 
 ## Use it
 
@@ -41,7 +43,7 @@ old Mac ──out──▶  phone relay  ◀──out── new Mac
 2. **Both Macs** need Node 20 or later. On a new Mac, install Node 24 LTS first
    (the `.pkg` from nodejs.org, or Homebrew). Then:
    ```bash
-   curl -fsSO http://<phone-ip>:7177/mover.mjs
+   curl --noproxy '*' -fsSO http://<phone-ip>:7177/mover.mjs   # skip the corporate proxy
    node mover.mjs pair --relay <phone-ip>     # approve on the phone
    ```
 3. **New Mac:** `node mover.mjs recv --relay <phone-ip>` and leave it running.

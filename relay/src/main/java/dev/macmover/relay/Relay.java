@@ -345,7 +345,7 @@ public final class Relay {
     String relay = host + (p == 7177 ? "" : ":" + p);
     return "mac-mover relay " + name + "\n\n"
         + "On each Mac (needs Node 20 or later):\n"
-        + "  curl -fsSO http://" + host + ":" + p + "/mover.mjs\n"
+        + "  curl --noproxy '*' -fsSO http://" + host + ":" + p + "/mover.mjs\n"
         + "  node mover.mjs pair --relay " + relay + "      # approve it on the phone\n\n"
         + "New Mac:  node mover.mjs recv --relay " + relay + "\n"
         + "Old Mac:  node mover.mjs send --relay " + relay + " -a --partial ~/Projects/ Projects/\n";

@@ -76,7 +76,7 @@ public final class MainActivity extends Activity {
       List<String> addrs = Net.addresses();
       if (addrs.isEmpty()) body("No Wi-Fi or hotspot address yet. Turn on the hotspot or join Wi-Fi.");
       for (String ip : addrs) {
-        String fetch = "curl -fsSO http://" + ip + ":" + RelayService.PORT + "/mover.mjs";
+        String fetch = "curl --noproxy '*' -fsSO http://" + ip + ":" + RelayService.PORT + "/mover.mjs";
         String pair = "node mover.mjs pair --relay " + ip;
         mono(fetch + "\n" + pair);
         Button copy = new Button(this);
