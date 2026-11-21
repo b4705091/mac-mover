@@ -86,7 +86,10 @@ transfer() {
   local rpid=$!
   sleep 1.5
   t0=$(perl -MTime::HiRes=time -e 'print time')
-  limit 300 $A $MOVER send --relay "$RELAY" -a --whole-file "$WORK/src-$label/" "$label/" 2>"$WORK/send-$label.err"
+  limit 300 $A $MOVER send --relay "$RELAY" -a --whole-file "$WORK/src-$label/" "$label/" 2>"$WORK/send-$label.err" &
+  local spid=$!
+  sleep 2; shot "transfer-$label"
+  wait $spid
   t1=$(perl -MTime::HiRes=time -e 'print time')
   wait $rpid
   if cmp -s "$WORK/src-$label/blob.bin" "$WORK/dst/$label/blob.bin"; then

@@ -37,7 +37,10 @@ old Mac ──out──▶  phone relay  ◀──out── new Mac
 ## Use it
 
 1. **Phone.** Install `dist/mac-mover-<version>.apk` (allow installs from unknown
-   sources), open **Mac Mover**, tap **Start relay**, and allow notifications.
+   sources), open **Mac Mover**, tap **Start relay**, and allow notifications. Tap **Allow
+   background** (and on Xiaomi/HyperOS also **Autostart**) so a long copy survives the screen
+   turning off. The app labels its addresses **Hotspot** and **Wi-Fi**: give the Macs the one
+   for the network they joined.
    Turn on the phone's hotspot and join both Macs to it (or put all three on one
    Wi-Fi that lets devices reach each other). The app lists the address to use.
 2. **New Mac:** it does not have this repo yet (the repo is private, and `git` on a fresh Mac
@@ -82,12 +85,13 @@ What moves: files, folders, symlinks, hard links (`-H`), permissions, modified d
 |---|---|---|
 | Mac client | `client/mover.mjs` | One file, no dependencies, Node ≥ 20 |
 | Relay core | `relay/src/main/java/dev/macmover/relay/` | Plain Java 11, shared by the app and the desktop relay |
-| Android app | `android/` | Framework classes only, no AndroidX; serves `client/mover.mjs` from its assets |
+| Android app | `android/` | Jetpack Compose, Material 3 with the wallpaper's colours; serves `client/mover.mjs` from its assets |
 
 ```bash
 scripts/test-e2e.sh                       # relay + two Mac identities + real rsync, on this Mac
 scripts/test-mysql.sh                     # MySQL 8.0 -> 8.4 LTS dump and account load, in Docker
-cd android && ./gradlew assembleDebug     # APK in app/build/outputs/apk/debug/
+cd android && ./gradlew assembleRelease   # 1 MB APK in app/build/outputs/apk/release/ (R8)
+scripts/test-android.sh [apk]             # on an emulator or a phone over adb: pairing, 200 MB, deep Doze
 ```
 
 The Android build needs the SDK (`sdk.dir` in `android/local.properties`) and runs

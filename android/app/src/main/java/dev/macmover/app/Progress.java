@@ -9,6 +9,26 @@ import java.util.WeakHashMap;
 
 /** Turns the relay's byte counters into "x / y  n%  rate  ETA" lines, rate over the last 10 s. */
 final class Progress {
+  /** One transfer as the app shows it. */
+  static final class Snap {
+    final String from, to, label;
+    final long sent, total, elapsedS;
+    final int percent;
+    final double rate;
+    final String eta;
+    final boolean zip;
+    Snap(Relay.Transfer t, long sent, double rate, int percent, String eta, long elapsedS) {
+      this.from = t.from; this.to = t.to; this.label = t.label; this.total = t.total; this.zip = t.zip;
+      this.sent = sent; this.rate = rate; this.percent = percent; this.eta = eta; this.elapsedS = elapsedS;
+    }
+  }
+
+  synchronized List<Snap> snapshot(List<Relay.Transfer> transfers) {
+    List<Snap> out = new java.util.ArrayList<>();
+    for (Relay.Transfer t : transfers) out.add(snap(t));
+    return out;
+  }
+
   private final Map<Relay.Transfer, ArrayDeque<long[]>> samples = new WeakHashMap<>();
 
   synchronized String describe(List<Relay.Transfer> transfers) {
@@ -29,7 +49,7 @@ final class Progress {
     return (int) Math.min(99, t.sent() * 100 / t.total);
   }
 
-  private String line(Relay.Transfer t) {
+  private Snap snap(Relay.Transfer t) {
     long now = System.currentTimeMillis();
     long sent = t.sent();
     ArrayDeque<long[]> d = samples.get(t);
@@ -39,13 +59,18 @@ final class Progress {
     long[] first = d.peekFirst();
     double rate = now > first[0] ? (sent - first[1]) * 1000.0 / (now - first[0]) : 0;
     int pct = percent(t);
-    if (pct >= 0) {
-      String eta = rate > 0 && t.total > sent ? clock((t.total - sent) / rate) : "?";
-      return Relay.human(sent) + " / " + Relay.human(t.total) + "   " + pct + "%   "
-          + Relay.human((long) rate) + "/s   ETA " + eta;
+    String eta = pct >= 0 && rate > 0 && t.total > sent ? clock((t.total - sent) / rate) : "";
+    return new Snap(t, sent, rate, pct, eta, (now - t.startMs) / 1000);
+  }
+
+  private String line(Relay.Transfer t) {
+    Snap s = snap(t);
+    if (s.percent >= 0) {
+      return Relay.human(s.sent) + " / " + Relay.human(t.total) + "   " + s.percent + "%   "
+          + Relay.human((long) s.rate) + "/s   ETA " + (s.eta.isEmpty() ? "?" : s.eta);
     }
-    return Relay.human(sent) + " sent   " + Relay.human((long) rate) + "/s"
-        + (t.zip ? "   (compressed, no %)" : "") + "   " + clock((now - t.startMs) / 1000.0) + " so far";
+    return Relay.human(s.sent) + " sent   " + Relay.human((long) s.rate) + "/s"
+        + (t.zip ? "   (compressed, no %)" : "") + "   " + clock(s.elapsedS) + " so far";
   }
 
   static String clock(double s) {

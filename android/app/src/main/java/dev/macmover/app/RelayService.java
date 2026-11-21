@@ -153,7 +153,7 @@ public final class RelayService extends Service {
     Intent stop = new Intent(this, RelayService.class).setAction(ACTION_STOP);
     PendingIntent stopPi = PendingIntent.getService(this, 1, stop, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     Notification.Builder b = new Notification.Builder(this, CHANNEL_RUN)
-        .setSmallIcon(android.R.drawable.stat_sys_upload)
+        .setSmallIcon(R.drawable.ic_stat_mover)
         .setContentTitle("Mac Mover relay")
         .setContentText(text.replace('\n', ' '))
         .setStyle(new Notification.BigTextStyle().bigText(text))
@@ -185,7 +185,7 @@ public final class RelayService extends Service {
     PendingIntent no = PendingIntent.getBroadcast(this, 2 * p.id + 1,
         ApprovalReceiver.intent(this, p.id, false), PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     Notification n = new Notification.Builder(this, CHANNEL_PAIR)
-        .setSmallIcon(android.R.drawable.ic_dialog_alert)
+        .setSmallIcon(R.drawable.ic_stat_mover)
         .setContentTitle("Pair \"" + p.name + "\"?")
         .setContentText("Approve only if the Mac shows check number " + p.check)
         .setStyle(new Notification.BigTextStyle().bigText(
