@@ -86,6 +86,7 @@ What moves: files, folders, symlinks, hard links (`-H`), permissions, modified d
 
 ```bash
 scripts/test-e2e.sh                       # relay + two Mac identities + real rsync, on this Mac
+scripts/test-mysql.sh                     # MySQL 8.0 -> 8.4 LTS dump and account load, in Docker
 cd android && ./gradlew assembleDebug     # APK in app/build/outputs/apk/debug/
 ```
 

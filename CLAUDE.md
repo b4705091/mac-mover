@@ -32,6 +32,7 @@ Macs dial out to (managed Macs accept no inbound connections). Start with `READM
 
 ```bash
 scripts/test-e2e.sh          # relay + two Mac identities + real rsync on this Mac (~1 min)
+scripts/test-mysql.sh        # MySQL 8.0 -> 8.4 LTS dump and account load, in Docker
 scripts/rehearse-runbook.sh  # runs agent.md's commands on a throwaway HOME (downloads Node)
 cd android && ./gradlew assembleDebug   # APK: android/app/build/outputs/apk/debug/
 ```

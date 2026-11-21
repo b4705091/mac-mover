@@ -110,8 +110,9 @@ to install now; the person may have granted admin rights for the move, or may no
   first, then the data:
   `mysql --login-path=root < ~/mac-mover-dumps/mysql-users-<date>.sql` and
   `gunzip -c ~/mac-mover-dumps/mysql-<date>.sql.gz | mysql --login-path=root`.
-  Accounts in `-- NEW PASSWORD:` comment lines were left out: name them to the person, who creates
-  each with a password of their choosing in their own session and then runs its commented grants.
+  Accounts keep their old passwords. Those in `-- NEW PASSWORD:` comment lines were left out:
+  name them to the person, who runs those lines in their own session with a password of their
+  choosing in place of `<new password>`.
   Never ask for any password in chat.
 
 Report what was installed, what failed (with its error) and what is left to the person or IT.
