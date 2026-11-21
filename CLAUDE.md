@@ -1,0 +1,39 @@
+# CLAUDE.md
+
+mac-mover copies files from an old Mac to a new one through an Android phone relay that both
+Macs dial out to (managed Macs accept no inbound connections). Start with `README.md`.
+
+## Layout
+
+| Path | What | Constraint |
+|---|---|---|
+| `client/mover.mjs` | Mac client for both sides | One file, no dependencies, Node ≥ 20; uses `/usr/bin/rsync` (openrsync) |
+| `client/agent.md` | Runbook Claude follows on a fresh Mac, served by the relay at `/agent.md` | No sudo, no Homebrew; `{{RELAY}}` / `{{RELAY_HTTP}}` are filled in by the relay |
+| `relay/src/main/java/dev/macmover/relay/` | Relay core | Plain Java 11, no Android imports: it is compiled into the app and run on desktop in tests |
+| `android/` | Android app | Framework classes only, no AndroidX; bundles `client/` as assets |
+| `.claude/skills/` | `/mover-send`, `/mover-receive` | User-invoked only (`disable-model-invocation: true`) |
+
+## Rules that are easy to break
+
+- The relay never sees plaintext. Anything new crossing it goes inside the encrypted channel,
+  and the relay's only security job is the allowlist (signed challenge against an approved key).
+- The receiver runs only `rsync --server` into its root: never `--sender`, `--delete` only with
+  `--allow-delete`. Extend `SAFE_LONG` in `mover.mjs` only for options that cannot read outside
+  or write outside the destination.
+- Anything that talks to the relay over HTTP uses `curl --noproxy '*'`: corporate Macs export
+  `http_proxy`.
+- Changing `client/` or the relay changes the APK: rebuild it (below).
+
+## Test
+
+```bash
+scripts/test-e2e.sh          # relay + two Mac identities + real rsync on this Mac (~1 min)
+scripts/rehearse-runbook.sh  # runs agent.md's commands on a throwaway HOME (downloads Node)
+cd android && ./gradlew assembleDebug   # APK: android/app/build/outputs/apk/debug/
+```
+
+The Android build needs `android/local.properties` with `sdk.dir`, and runs Gradle on JDK 21
+(`gradle/gradle-daemon-jvm.properties`; GraalVM 25's `jlink` fails on the Android image). Behind a
+proxy, the wrapper's first download needs `GRADLE_OPTS=-Dhttps.proxyHost=… -Dhttps.proxyPort=…`.
+
+macOS has no `timeout`; wrap long test commands as `perl -e 'alarm N; exec @ARGV' cmd`.
