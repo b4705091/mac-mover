@@ -21,6 +21,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -137,7 +138,9 @@ private fun MoverScreen(state: RelayState) {
   val devices = remember(tick) { state.allowlist.all() }
   val pending = remember(tick) { state.pending() }
 
-  Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surfaceContainerLowest)) {
+  // A Surface, not a Box with a background: it also sets the content colour, so text with no colour of its
+  // own (the title) is light in dark mode instead of the default black.
+  Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surfaceContainerLowest, contentColor = MaterialTheme.colorScheme.onSurface) {
     Column(
       Modifier.fillMaxSize()
         .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
@@ -244,7 +247,12 @@ private fun StatusCard(running: Boolean, addrs: List<Net.Addr>, onToggle: () -> 
       }
     }
     if (running) {
-      OutlinedButton(onToggle, Modifier.fillMaxWidth().height(52.dp)) { Text("Stop relay") }
+      val on = MaterialTheme.colorScheme.onPrimaryContainer
+      OutlinedButton(
+        onToggle, Modifier.fillMaxWidth().height(52.dp),
+        colors = ButtonDefaults.outlinedButtonColors(contentColor = on),
+        border = BorderStroke(1.dp, on.copy(alpha = 0.6f)),
+      ) { Text("Stop relay", style = MaterialTheme.typography.titleMedium) }
     } else {
       Button(onToggle, Modifier.fillMaxWidth().height(56.dp)) { Text("Start relay", style = MaterialTheme.typography.titleMedium) }
     }
