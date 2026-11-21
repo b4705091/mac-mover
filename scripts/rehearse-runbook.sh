@@ -6,7 +6,7 @@ set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/mover-rehearse.XXXXXX")
 PORT=17179
-trap 'kill $RELAY_PID $RECV_PID 2>/dev/null; [ -n "${KEEP:-}" ] || rm -rf "${WORK:?}"' EXIT
+trap '[ -n "$RECV_PID" ] && pkill -P "$RECV_PID" 2>/dev/null; kill $RELAY_PID $RECV_PID 2>/dev/null; [ -n "${KEEP:-}" ] || rm -rf "${WORK:?}"' EXIT
 RECV_PID=""
 mkdir -p "$WORK/classes" "$WORK/home"
 javac --release 11 -d "$WORK/classes" "$ROOT"/relay/src/main/java/dev/macmover/relay/*.java || exit 1
