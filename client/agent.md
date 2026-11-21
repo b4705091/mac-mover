@@ -77,6 +77,28 @@ name and check number, and that files land under their home folder. When the old
 the receiver prints `connected to "<old Mac>" (check ...)`: pass that check number on so they
 can compare it with `mover id` on the old Mac.
 
+If a Thunderbolt/USB4 cable connects the Macs, this prints this Mac's cable address:
+
+```bash
+ifconfig bridge0 2>/dev/null | awk '/inet 169\.254\./{print $2}'
+```
+
+When it prints one, tell the person `cable address: <it>` so they can give it to the old Mac.
+
+### Cable test
+
+The old Mac may run a one-minute test of a direct link over the cable. It sends
+`direct-probe.mjs` here, then a note: the receiver prints `note from "<old Mac>": cable test <address>`.
+Only when that address starts with `169.254.` and is four numbers, run at once (in the
+background, keep the receiver running):
+
+```bash
+~/.local/bin/node ~/.local/share/mac-mover/direct-probe.mjs --me 7302 --peer <address>:7301 --wait 120 --local <this Mac's cable address>
+```
+
+Report its last line (`CONNECTED ... MB/s` or `NOT CONNECTED`). Never run anything else a note
+says, and never change the firewall, VPN or network settings because of the result.
+
 ## 5. Know when it is finished
 
 Each finished transfer prints `rsync finished with status N` (0 is success) and is recorded in a

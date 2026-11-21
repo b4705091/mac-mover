@@ -47,6 +47,11 @@ it, or any path, name or decision of theirs, into this repository.
 
 ## 3. Send
 
+Before the first item, run the cable test once:
+[references/cable-test.md](references/cable-test.md). It takes a minute, needs the new Mac's
+receiver running, and decides whether a direct cable mode is worth building; skip it when no
+Thunderbolt/USB4 cable connects the Macs.
+
 Run each item in the background, in the planned order. `DEST` is relative to the new Mac's home,
 so mirror the path. A folder goes in two passes; a few single files skip pass 1:
 

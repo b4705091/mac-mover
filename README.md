@@ -130,6 +130,8 @@ node scripts/direct-probe.mjs --me 7302 --peer <other Mac>:7301    # Mac B, with
 ```
 
 `CONNECTED` and a rate means a direct mode is worth building; `NOT CONNECTED` means use the hotspot.
+`/mover-send` runs this test for you once both Macs are paired
+(`.claude/skills/mover-send/references/cable-test.md`); the new Mac's runbook does its half.
 
 ## Not done yet
 

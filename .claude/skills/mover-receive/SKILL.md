@@ -16,5 +16,6 @@ Two differences when you run it from here:
 
 - `{{RELAY}}` is the argument (the phone's IP; ask if missing), and `{{RELAY_HTTP}}` is `<ip>:7177`.
 - Use this repo's client instead of fetching one: skip step 2's `curl` and replace
-  `~/.local/share/mac-mover/mover.mjs` with `<this skill's base directory>/../../../client/mover.mjs`.
+  `~/.local/share/mac-mover/mover.mjs` with `<this skill's base directory>/../../../client/mover.mjs`,
+  and `~/.local/share/mac-mover/direct-probe.mjs` with `<base directory>/../../../scripts/direct-probe.mjs`.
   Use `node` from PATH when it is v20 or later; otherwise do step 1 first.
