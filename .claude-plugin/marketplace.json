@@ -1,0 +1,11 @@
+{
+  "name": "mac-mover",
+  "owner": { "name": "Anuchit Ratanaparadorn" },
+  "plugins": [
+    {
+      "name": "mac-mover",
+      "source": "./",
+      "description": "Move files between two Macs through a phone relay."
+    }
+  ]
+}

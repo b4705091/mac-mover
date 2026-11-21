@@ -89,8 +89,26 @@ java -cp build/relay dev.macmover.relay.DesktopMain --client client/mover.mjs   
 
 ## Not done yet
 
+- The send command's inventory has not run against this Mac's real home folder yet.
+
 - Not yet run on a real phone. The first on-device check: hotspot on, VPN off on
   the Mac, push 1 GB, record whether it connects and the MB/s.
 - No choice of what to copy: that is the caller's rsync arguments for now.
 - The relay drops a waiting receiver that silently vanished only when a sender
   tries it; the receiver reconnects on its own, so the sender just retries.
+
+## As Claude Code commands
+
+The repo is also a one-plugin marketplace with two commands you type (Claude never runs them
+on its own):
+
+```bash
+claude plugin marketplace add ~/ai/mac-mover
+claude plugin install mac-mover@mac-mover
+```
+
+- `/mac-mover:send <phone-ip>` on the old Mac: pairs, measures and proposes what to copy
+  (skipping caches, old toolchains and cloud-synced folders, asking about each secret), sends
+  each item with resume, then verifies with a dry run.
+- `/mac-mover:receive <phone-ip>` on a Mac that has the plugin. A fresh Mac uses the prompt
+  the phone app copies instead; it needs nothing installed.
