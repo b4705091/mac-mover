@@ -41,7 +41,7 @@ public final class DesktopMain {
       }
     };
     Relay relay = new Relay(port, "desktop relay", new FileAllowlist(allow), approver,
-        name -> name.equals("mover.mjs") && clientFile.isFile() ? Files.readAllBytes(clientFile.toPath()) : null,
+        name -> (name.equals("mover.mjs") || name.equals("agent.md")) && new File(clientFile.getParentFile(), name).isFile() ? Files.readAllBytes(new File(clientFile.getParentFile(), name).toPath()) : null,
         new Relay.Listener() {
           @Override public void log(String line) { System.out.println("[relay] " + line); System.out.flush(); }
         });

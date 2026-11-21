@@ -40,8 +40,15 @@ old Mac ──out──▶  phone relay  ◀──out── new Mac
    sources), open **Mac Mover**, tap **Start relay**, and allow notifications.
    Turn on the phone's hotspot and join both Macs to it (or put all three on one
    Wi-Fi that lets devices reach each other). The app lists the address to use.
-2. **Both Macs** need Node 20 or later. On a new Mac, install Node 24 LTS first
-   (the `.pkg` from nodejs.org, or Homebrew). Then:
+2. **New Mac, with Claude Code installed:** copy the prompt the app shows into Claude.
+   It fetches `client/agent.md` from the relay (with the phone's address filled in)
+   and follows it: installs the latest Node LTS from the official tarball into
+   `~/.local` after checking its SHA-256 (no admin rights, no Homebrew), fetches
+   the client, pairs, and starts the receiver. Steps 3 and the pairing in this
+   step are then done for that Mac. `scripts/rehearse-runbook.sh` runs the same
+   runbook on a throwaway home folder.
+
+   **By hand, or on the old Mac:** Node 20 or later, then:
    ```bash
    curl --noproxy '*' -fsSO http://<phone-ip>:7177/mover.mjs   # skip the corporate proxy
    node mover.mjs pair --relay <phone-ip>     # approve on the phone

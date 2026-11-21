@@ -64,7 +64,7 @@ public final class RelayService extends Service {
       }
     };
     Relay.Files files = name -> {
-      if (!name.equals("mover.mjs")) return null;
+      if (!name.equals("mover.mjs") && !name.equals("agent.md")) return null;
       try (InputStream in = getAssets().open(name)) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buf = new byte[16384];

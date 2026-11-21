@@ -324,6 +324,14 @@ public final class Relay {
     int status = 200;
     if (path.equals("/mover.mjs") && files != null && (body = files.get("mover.mjs")) != null) {
       type = "text/javascript; charset=utf-8";
+    } else if (path.equals("/agent.md") && files != null && (body = files.get("agent.md")) != null) {
+      // A runbook for Claude Code on the receiving Mac, with this relay's address filled in.
+      int p = boundPort();
+      type = "text/markdown; charset=utf-8";
+      body = new String(body, StandardCharsets.UTF_8)
+          .replace("{{RELAY_HTTP}}", host + ":" + p)
+          .replace("{{RELAY}}", host + (p == 7177 ? "" : ":" + p))
+          .getBytes(StandardCharsets.UTF_8);
     } else if (path.equals("/") || path.equals("/help")) {
       type = "text/plain; charset=utf-8";
       body = help(host).getBytes(StandardCharsets.UTF_8);
@@ -344,7 +352,10 @@ public final class Relay {
     int p = boundPort();
     String relay = host + (p == 7177 ? "" : ":" + p);
     return "mac-mover relay " + name + "\n\n"
-        + "On each Mac (needs Node 20 or later):\n"
+        + "New Mac with Claude Code: ask Claude to run\n"
+        + "  curl --noproxy '*' -fsS http://" + host + ":" + p + "/agent.md\n"
+        + "and follow it. It installs Node in ~/.local (no admin), pairs, and starts receiving.\n\n"
+        + "By hand, on each Mac (needs Node 20 or later):\n"
         + "  curl --noproxy '*' -fsSO http://" + host + ":" + p + "/mover.mjs\n"
         + "  node mover.mjs pair --relay " + relay + "      # approve it on the phone\n\n"
         + "New Mac:  node mover.mjs recv --relay " + relay + "\n"

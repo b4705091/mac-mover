@@ -72,8 +72,19 @@ public final class MainActivity extends Activity {
     root.addView(toggle);
 
     if (state.running) {
-      heading("On each Mac");
       List<String> addrs = Net.addresses();
+      heading("New Mac with Claude Code");
+      body("Paste this prompt into Claude on the new Mac. It installs Node in the home folder (no admin), pairs, and starts receiving.");
+      for (String ip : addrs) {
+        String prompt = "Run `curl --noproxy '*' -fsS http://" + ip + ":" + RelayService.PORT
+            + "/agent.md` and follow the runbook it prints.";
+        mono(prompt);
+        Button copyPrompt = new Button(this);
+        copyPrompt.setText("Copy Claude prompt for " + ip);
+        copyPrompt.setOnClickListener(v -> copy(prompt));
+        root.addView(copyPrompt);
+      }
+      heading("By hand, on each Mac");
       if (addrs.isEmpty()) body("No Wi-Fi or hotspot address yet. Turn on the hotspot or join Wi-Fi.");
       for (String ip : addrs) {
         String fetch = "curl --noproxy '*' -fsSO http://" + ip + ":" + RelayService.PORT + "/mover.mjs";

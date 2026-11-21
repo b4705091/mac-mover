@@ -1,0 +1,78 @@
+# mac-mover: set up this Mac to receive files
+
+You are Claude Code on the **new** Mac. The person wants their files copied here from
+their old Mac through the phone relay at `{{RELAY}}`. Your job: install Node, fetch the
+mover client, pair this Mac with the phone, and start the receiver. Report each step's
+result in one line. Do not ask before each step; ask only where a step below says so.
+
+Rules for the whole run:
+
+- No `sudo`, no admin password, no Homebrew, no `.pkg` installers. Everything goes under `~/.local`.
+- Never change the firewall, VPN, proxy or any System Settings. If a step fails for network
+  reasons, stop and report what failed.
+- Talk to the relay with `curl --noproxy '*'`: a corporate Mac may send `http_proxy` traffic to a
+  proxy that cannot reach the phone.
+- Never start the receiver with `--allow-delete` unless the person asks for it in this session.
+
+## 1. Node (latest LTS, user-level)
+
+Skip to step 2 if `node -v` already prints v20 or later.
+
+```bash
+set -e
+ARCH=$(uname -m); [ "$ARCH" = x86_64 ] && ARCH=x64
+VER=$(curl -fsS https://nodejs.org/dist/index.json | /usr/bin/perl -0ne 'while(/\{"version":"(v[\d.]+)"[^}]*?"lts":"[^"]+"/g){print $1; last}')
+[ -n "$VER" ] || { echo "could not read the Node release list"; exit 1; }
+T="node-$VER-darwin-$ARCH.tar.gz"
+mkdir -p ~/.local/bin ~/.local/share/mac-mover/dl && cd ~/.local/share/mac-mover/dl
+curl -fsSO "https://nodejs.org/dist/$VER/$T"
+curl -fsSO "https://nodejs.org/dist/$VER/SHASUMS256.txt"
+grep " $T\$" SHASUMS256.txt | shasum -a 256 -c -
+tar -xzf "$T" -C ~/.local
+for b in node npm npx corepack; do ln -sf ~/.local/node-$VER-darwin-$ARCH/bin/$b ~/.local/bin/$b; done
+~/.local/bin/node -v
+```
+
+- If the checksum line does not print `OK`, stop: do not run the download.
+- If the release list or download fails, report the curl error; do not try other sites.
+- Make `~/.local/bin` part of the person's shell `PATH` if it is not already: append
+  `export PATH="$HOME/.local/bin:$PATH"` to `~/.zshrc` once (check with `grep` first), and
+  say that you did. Use `~/.local/bin/node` directly for the rest of this run.
+
+## 2. Mover client
+
+```bash
+mkdir -p ~/.local/share/mac-mover
+curl --noproxy '*' -fsS http://{{RELAY_HTTP}}/mover.mjs -o ~/.local/share/mac-mover/mover.mjs
+~/.local/bin/node ~/.local/share/mac-mover/mover.mjs id
+```
+
+If the relay cannot be reached: check that this Mac is on the phone's Wi-Fi or hotspot
+(`ipconfig getifaddr en0`) and that no VPN is connected, then stop and report.
+
+## 3. Pair with the phone
+
+Tell the person, before you run it: "Approve this Mac on the phone when it shows check number
+<the number from `mover id`>." Then run:
+
+```bash
+~/.local/bin/node ~/.local/share/mac-mover/mover.mjs pair --relay {{RELAY}}
+```
+
+It waits up to 2 minutes for them. `the phone denied the pairing request` or `nobody answered`
+means stop and tell them; do not retry on your own.
+
+## 4. Start the receiver
+
+Run it in the background (it keeps running and reconnects by itself):
+
+```bash
+~/.local/bin/node ~/.local/share/mac-mover/mover.mjs recv --relay {{RELAY}}
+```
+
+Wait for `paired and waiting for the other Mac`, then tell the person this Mac is ready, its
+name and check number, and that files land under their home folder. When the old Mac sends,
+the receiver prints `connected to "<old Mac>" (check ...)`: pass that check number on so they
+can compare it with `mover id` on the old Mac.
+
+Leave the receiver running until the person says the move is finished, then stop it.
