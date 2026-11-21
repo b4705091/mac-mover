@@ -340,13 +340,23 @@ private fun SetupCard(addrs: List<Net.Addr>) {
   var chosen by remember { mutableStateOf(addrs.first().ip) }
   if (addrs.none { it.ip == chosen }) chosen = addrs.first().ip
   var byHand by remember { mutableStateOf(false) }
+  var open by remember { mutableStateOf(false) }
   val port = RelayService.PORT
   val prompt = "Run `curl --noproxy '*' -fsS http://$chosen:$port/agent.md` and follow the runbook it prints."
   val fetch = "curl --noproxy '*' -fsSO http://$chosen:$port/mover.mjs"
   val pair = "node mover.mjs pair --relay $chosen"
 
+  // Folded by default: a Mac with the repo runs /mover-receive and needs none of this. It is for a
+  // bare Mac (no git, no repo access, no Node) or for someone without the repo.
   SectionCard {
-    CardTitle("Set up the new Mac")
+    Row(verticalAlignment = Alignment.CenterVertically) {
+      Column(Modifier.weight(1f)) {
+        Text("Set up a Mac without the repo", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        if (!open) Text("A Claude prompt that needs nothing installed", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      }
+      TextButton({ open = !open }) { Text(if (open) "Hide" else "Show") }
+    }
+    AnimatedVisibility(open) { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
     Text(
       "Paste this into Claude Code on the new Mac. It installs Node in the home folder (no admin), pairs and starts receiving.",
       style = MaterialTheme.typography.bodyMedium,
@@ -369,6 +379,7 @@ private fun SetupCard(addrs: List<Net.Addr>) {
         Code("new Mac:  node mover.mjs recv --relay $chosen --parallel 4\nold Mac:  node mover.mjs send --relay $chosen -rlptgoH --partial SRC/ DEST/")
       }
     }
+    } }
   }
 }
 

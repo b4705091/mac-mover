@@ -91,6 +91,13 @@ and modification time. Every byte already crossed under an authenticated encrypt
 rsync's whole-file checksum; for a content recheck the user asks for, add `-c` to the dry run (it
 reads every file on both Macs, so it takes about as long as the copy).
 
+The person may keep working while the copy runs. Before they switch Macs, ask them to quit
+Claude Code sessions, editors and other apps that write into the copied folders, then rerun pass 2
+for every item as a catch-up (it sends only what changed, usually seconds) and verify again.
+Files deleted or renamed on this Mac during the move stay on the new Mac under their old names:
+say so, and only if the person asks, add `--delete` to that catch-up and tell them the new Mac's
+receiver must be restarted with `--allow-delete` for it.
+
 Then tell the new Mac the move is done, so its Claude stops waiting:
 
 ```bash
