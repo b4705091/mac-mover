@@ -2,7 +2,6 @@ build/
 .gradle/
 local.properties
 *.apk
-!dist/*.apk
 .idea/
 .DS_Store
-android/app/src/main/assets/mover.mjs
+dist/
