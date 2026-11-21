@@ -120,7 +120,7 @@ public final class MainActivity extends Activity {
         copy.setOnClickListener(v -> copy(fetch + " && " + pair));
         root.addView(copy);
       }
-      body("Then on the new Mac:  node mover.mjs recv --relay <ip>\nand on the old Mac:  node mover.mjs send --relay <ip> -a --partial SRC/ DEST/");
+      body("Then on the new Mac:  node mover.mjs recv --relay <ip>\nand on the old Mac:  node mover.mjs send --relay <ip> -rlptgoH --partial SRC/ DEST/");
     }
 
     heading("Approved Macs");

@@ -437,7 +437,7 @@ public final class Relay {
         + "  curl --noproxy '*' -fsSO http://" + host + ":" + p + "/mover.mjs\n"
         + "  node mover.mjs pair --relay " + relay + "      # approve it on the phone\n\n"
         + "New Mac:  node mover.mjs recv --relay " + relay + "\n"
-        + "Old Mac:  node mover.mjs send --relay " + relay + " -a --partial ~/Projects/ Projects/\n";
+        + "Old Mac:  node mover.mjs send --relay " + relay + " -rlptgoH --partial ~/Projects/ Projects/\n";
   }
 
   // ---------------------------------------------------------------------------------------------

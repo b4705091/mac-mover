@@ -911,7 +911,7 @@ const USAGE = `mover: copy files between two Macs through the phone relay.
                                            new Mac: start what ran before, disable what was disabled
 
 Options: --name NAME sets the name the phone shows. Port defaults to ${DEFAULT_PORT} (PHONE_IP:PORT to change).
-Example: mover send --relay 192.168.43.1 -a --partial ~/Gitlab/ Gitlab/`;
+Example: mover send --relay 192.168.43.1 -rlptgoH --partial ~/Projects/ Projects/`;
 
 function takeOpt(args, name, hasValue = true) {
   const i = args.indexOf(name);

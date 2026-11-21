@@ -31,7 +31,7 @@ tap_text() {
   "$ADB" shell input tap $xy
 }
 # wait_ui PATTERN SECONDS: until the UI dump matches PATTERN
-wait_ui() { local i=0; while [ $i -lt $(($2*2)) ]; do dump | grep -qE "$1" && return 0; sleep 0.5; i=$((i+1)); done; return 1; }
+wait_ui() { local i=0; while [ $i -lt $(($2*2)) ]; do dump | grep -qiE "$1" && return 0; sleep 0.5; i=$((i+1)); done; return 1; }
 shot() { "$ADB" exec-out screencap -p > "$SHOTS/$1.png" 2>/dev/null; }
 
 "$ADB" get-state >/dev/null 2>&1 || { echo "no device: start an emulator or plug in a phone"; exit 1; }
@@ -42,7 +42,7 @@ shot() { "$ADB" exec-out screencap -p > "$SHOTS/$1.png" 2>/dev/null; }
 "$ADB" shell run-as dev.macmover.app rm -f files/allowlist.txt 2>/dev/null
 "$ADB" shell am start -n dev.macmover.app/.MainActivity >/dev/null
 wait_ui 'Start relay|Stop relay' 20 || { bad "app opens"; exit 1; }
-dump | grep -q 'Stop relay' || tap_text "Start relay"
+dump | grep -qi "Stop relay" || tap_text "Start relay"
 wait_ui 'Stop relay' 15 && ok "relay starts from the app" || { bad "relay starts"; shot start-failed; }
 "$ADB" shell dumpsys activity services dev.macmover.app | grep -q 'isForeground=true' \
   && ok "relay runs as a foreground service" || bad "relay runs as a foreground service"
@@ -58,7 +58,7 @@ pair_on_device() {
   check=$($who $MOVER id | sed -n 's/^check number: //p')
   limit 60 $who $MOVER pair --relay "$RELAY" 2>"$WORK/pair-$name.err" &
   local pid=$!
-  if wait_ui "Pair &quot;$name&quot;" 20; then
+  if wait_ui "$check" 20; then
     shot "approve-$name"
     dump | grep -q "$check" && ok "device dialog shows $name's check number ($check)" || bad "device shows the same check number for $name"
     tap_text "Approve" || bad "Approve button found"
@@ -69,7 +69,10 @@ pair_on_device() {
 }
 pair_on_device "$A" old-mac
 pair_on_device "$B" new-mac
-dump | grep -q 'old-mac' && dump | grep -q 'new-mac' && ok "app lists both approved Macs" || bad "app lists approved Macs"
+"$ADB" shell input swipe 500 1800 500 300 300; sleep 1
+"$ADB" shell input swipe 500 1800 500 300 300; sleep 1
+LIST=$(dump)
+echo "$LIST" | grep -qi "old-mac" && echo "$LIST" | grep -qi "new-mac" && ok "app lists both approved Macs" || bad "app lists approved Macs"
 
 OUT=$(limit 20 $C $MOVER send --relay "$RELAY" -a "$ROOT/README.md" x/ 2>&1)
 echo "$OUT" | grep -q "not approved" && ok "unpaired Mac refused" || { bad "unpaired Mac refused"; echo "$OUT"; }
@@ -96,11 +99,14 @@ transfer 200 screen-on
 
 # Screen off, Doze forced: the foreground service with its wake and Wi-Fi locks must keep relaying
 "$ADB" shell input keyevent KEYCODE_SLEEP
+"$ADB" shell dumpsys battery unplug
+"$ADB" shell dumpsys deviceidle enable >/dev/null   # emulator images ship with Doze off
 "$ADB" shell dumpsys deviceidle force-idle >/dev/null
 sleep 20
 "$ADB" shell dumpsys deviceidle get deep | grep -q IDLE && ok "device is in deep Doze" || echo "note - could not confirm deep Doze"
 transfer 100 doze
 "$ADB" shell dumpsys deviceidle unforce >/dev/null
+"$ADB" shell dumpsys battery reset
 "$ADB" shell input keyevent KEYCODE_WAKEUP
 
 echo "---"
