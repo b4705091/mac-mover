@@ -28,11 +28,21 @@ A database's own files are tied to its exact version and are usually unreadable 
   `mysql sys performance_schema information_schema`: system tables differ between versions):
   `mysqldump --databases <dbs> --single-transaction --routines --triggers --events | gzip > ~/mac-mover-dumps/mysql-<date>.sql.gz`,
   and the accounts separately as `SHOW CREATE USER` + `SHOW GRANTS` statements for each non-system
-  user into `~/mac-mover-dumps/mysql-users-<date>.sql`. Accounts on `mysql_native_password` need a
-  new password on 8.4 LTS, where that plugin is off by default: list them for the user. The dump
-  needs the MySQL password, which only the user enters: they run it with `-p` themselves, or save
-  it once with `mysql_config_editor set --login-path=dump -u root -p` so commands use
-  `--login-path=dump`. Never ask for the password in chat.
+  user into `~/mac-mover-dumps/mysql-users-<date>.sql`; every account except root moves this way,
+  and the new server keeps its own root. Accounts on `mysql_native_password` need a new password
+  on 8.4 LTS, where that plugin is off by default: list them for the user.
+- **Who runs the dump.** Not root: the user creates a read-only dump account once, typing the root
+  password themselves at the `-p` prompt, then saves its password for the commands:
+  ```sql
+  CREATE USER 'mover_dump'@'localhost' IDENTIFIED BY '<chosen by the user>';
+  GRANT SELECT, SHOW VIEW, TRIGGER, EVENT, LOCK TABLES, PROCESS, RELOAD, SHOW DATABASES ON *.* TO 'mover_dump'@'localhost';
+  GRANT SELECT ON mysql.* TO 'mover_dump'@'localhost';
+  ```
+  ```bash
+  mysql_config_editor set --login-path=mover_dump -u mover_dump -p   # user types it; stored obfuscated
+  ```
+  Commands then use `--login-path=mover_dump`. Never ask for any password in chat. Offer to
+  `DROP USER 'mover_dump'@'localhost'` when the move is done.
 - **Docker volumes**: not moved by default. Ask about each one before exporting it; a volume whose
   data the user keeps elsewhere (for example in the local MySQL server) stays behind.
 
@@ -42,12 +52,48 @@ For each git repo under the project folders, report repos with uncommitted chang
 branches ahead of their upstream. They are copied either way; the list tells the user which work
 exists only on this Mac.
 
+Count git worktrees (`git worktree list --porcelain` per repo, not a `find`: worktrees can live
+outside the repo) and their size. Many are usually stale; offer the user a cleanup pass with
+their Mac cleanup tool before copying, since every worktree is otherwise copied in full.
+
 ## Skip (rebuilt or re-downloaded on the new Mac)
 
 `~/Library/Caches`, `~/Library/CloudStorage` and `~/OneDrive*` (they sync again), `~/.npm`,
-`~/Library/pnpm`, `~/.gradle/caches`, `~/.gradle/wrapper`, `~/.m2/repository`, `~/.cache`,
-`~/.nvm`, `~/.sdkman`, `~/Library/Java`, `~/.local/node-*`, Docker and VM images, `~/Downloads`
-unless asked. Toolchains go on fresh at their current LTS instead of being copied.
+`~/Library/pnpm`, `~/.gradle/caches`, `~/.gradle/daemon`, `~/.m2/repository`, `~/.cache`
+(uv, pip and the like), `~/go/pkg` (Go module cache), `~/.nvm`, `~/.sdkman`, `~/Library/Java`,
+`~/.local/node-*`, Docker and VM images (`Docker.raw` is sparse and arrives at full size),
+simulator and emulator device data, `.dmg` / `.pkg` installers, `~/Downloads` unless asked.
+Toolchains go on fresh at their current LTS instead of being copied.
+
+Inside folders that are copied, always add these excludes:
+
+- crash and interruption junk: `*.hprof` (JVM heap dumps, often GB each), `tmp_pack_*`
+  (half-finished git fetches), `*.log` files over 100 MB (find them first and name them);
+- cache subfolders inside any `Library/Application Support/<app>/` item: `Cache CachedData
+  "Code Cache" GPUCache CacheStorage ShaderCache DawnGraphiteCache DawnWebGPUCache logs Crashpad`;
+- browser on-device model folders such as `OptGuideOnDeviceModel` (GBs, re-downloaded).
+
+`~/.gradle/wrapper/dists` is the one cache worth asking about: the Gradle distributions are
+regenerable but slow to download behind a proxy; offer to copy it.
+
+Directories directly under home that no row above covers (scratch clones, dated one-off
+folders): list them with size and last change and ask, never copy or skip them silently.
+
+## Apps and runtimes to install on the new Mac
+
+Toolchains are installed fresh, so the new Mac needs a list. Write it to
+`~/mac-mover-dumps/apps.md` (private, never into the repo) and send it with the dumps:
+
+- apps: `ls /Applications ~/Applications`; mark the ones the company's device management or
+  self-service portal installs (security agents, VPN clients, office suite) as "from IT";
+- Homebrew: `brew leaves`, `brew list --cask`, `brew tap`;
+- runtimes and the LTS to install instead of copying: `/usr/libexec/java_home -V`, sdkman
+  candidates, nvm / Node versions, `npm ls -g --depth=0`, pnpm through corepack, Go, Python
+  (export each conda or venv environment: `conda env export -n <env> --no-builds`);
+- editor extensions: `code --list-extensions > ~/mac-mover-dumps/vscode-extensions.txt`;
+- wrapper apps the user built (proxy wrappers and the like): rebuild, do not copy.
+
+Say that Homebrew and `.pkg` installers need admin rights on the new Mac.
 
 ## Ask first, one item at a time
 

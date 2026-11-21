@@ -67,8 +67,10 @@ means stop and tell them; do not retry on your own.
 Run it in the background (it keeps running and reconnects by itself):
 
 ```bash
-~/.local/bin/node ~/.local/share/mac-mover/mover.mjs recv --relay {{RELAY}}
+~/.local/bin/node ~/.local/share/mac-mover/mover.mjs recv --relay {{RELAY}} --parallel 4
 ```
+
+`--parallel 4` lets the old Mac run up to four streams at once.
 
 Wait for `paired and waiting for the other Mac`, then tell the person this Mac is ready, its
 name and check number, and that files land under their home folder. When the old Mac sends,

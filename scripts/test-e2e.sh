@@ -194,6 +194,48 @@ REC=$($B $MOVER received)
 echo "$REC" | grep -q 'old-mac  note: move complete: 3 items' && echo "$REC" | grep -qE 'rsync .*prog/ status 0, 30 MB' \
   && ok "mover received lists transfers and the note" || { bad "mover received"; echo "$REC"; }
 
+# Parallel streams: one folder split over 3 receiver slots, tar and rsync, identical result
+sums() { (cd "$1" && find . -type f -print0 | xargs -0 md5 -r | sort -k2); }
+mkdir -p "$WORK/par"
+for d in a b c d e f; do mkdir -p "$WORK/par/$d/sub"; head -c $((RANDOM * 60)) /dev/urandom > "$WORK/par/$d/x.bin"; for i in 1 2 3 4 5; do echo "$d $i" > "$WORK/par/$d/sub/f$i"; done; done
+echo top > "$WORK/par/top.txt"
+limit 120 $B $MOVER recv --relay "$RELAY" --root "$WORK/dst" --parallel 3 2>"$WORK/recvp.err" &
+RECVP=$!
+wait_for 3 "waiting for the other Mac" "$WORK/recvp.err" 10
+BEFORE=$(grep -c 'started' "$WORK/relay.log")
+OUT=$(limit 60 $A $MOVER send --relay "$RELAY" --parallel 3 --tar --zip "$WORK/par/" par-tar/ 2>&1)
+[ "$(sums "$WORK/par")" = "$(sums "$WORK/dst/par-tar")" ] && ok "--parallel 3 --tar copies identically" || { bad "--parallel tar"; echo "$OUT"; }
+tail -n +$((BEFORE+1)) "$WORK/relay.log" | grep -c 'par-tar/ [123]/3) started' | grep -q '^3$' && ok "three streams ran, one per receiver slot" \
+  || { bad "three parallel streams"; tail -n +$((BEFORE+1)) "$WORK/relay.log" | grep started; }
+OUT=$(limit 60 $A $MOVER send --relay "$RELAY" --parallel 3 -rlptgoH "$WORK/par/" par-rsync/ 2>&1)
+[ "$(sums "$WORK/par")" = "$(sums "$WORK/dst/par-rsync")" ] && ok "--parallel 3 with rsync copies identically" || { bad "--parallel rsync"; echo "$OUT"; }
+# A group holding one big folder must land as that folder, not as its contents (regression)
+mkdir -p "$WORK/one/.big/inner" "$WORK/one/s1" "$WORK/one/s2"
+head -c 3000000 /dev/urandom > "$WORK/one/.big/inner/b.bin"; echo 1 > "$WORK/one/s1/x"; echo 2 > "$WORK/one/s2/y"
+OUT=$(limit 60 $A $MOVER send --relay "$RELAY" --parallel 3 --tar "$WORK/one/" one/ 2>&1)
+[ "$(sums "$WORK/one")" = "$(sums "$WORK/dst/one")" ] && [ ! -e "$WORK/dst/one/inner" ] \
+  && ok "--parallel --tar keeps a single-folder group as that folder" || { bad "single-folder group"; ls -A "$WORK/dst/one"; }
+# --tar without a trailing slash sends the folder itself, as rsync does
+OUT=$(limit 60 $A $MOVER send --relay "$RELAY" --tar "$WORK/one/s1" tarentry/ 2>&1)
+[ -f "$WORK/dst/tarentry/s1/x" ] && ok "--tar SRC (no slash) lands as DEST/SRC" || { bad "--tar entry semantics"; echo "$OUT"; find "$WORK/dst/tarentry"; }
+
+# --keep-created: source files carry created dates years before their modified dates
+mkdir -p "$WORK/kc/sub"; echo a > "$WORK/kc/a.txt"; echo b > "$WORK/kc/sub/b.txt"
+node -e '
+  const fs = require("fs");
+  for (const [f, born, mod] of [["a.txt", "2019-05-01", "2023-06-01"], ["sub/b.txt", "2020-01-01", "2024-02-02"], ["sub", "2018-03-03", "2024-02-02"]]) {
+    const p = process.argv[1] + "/" + f; const at = new Date();
+    fs.utimesSync(p, at, new Date(born + "T10:00:00Z")); fs.utimesSync(p, at, new Date(mod + "T10:00:00Z"));
+  }' "$WORK/kc"
+OUT=$(limit 60 $A $MOVER send --relay "$RELAY" --keep-created -rlptgoH "$WORK/kc/" kc/ 2>&1)
+created() { stat -f '%SB' -t '%Y-%m-%d' "$1"; }
+[ "$(created "$WORK/dst/kc/a.txt")" = 2019-05-01 ] && [ "$(created "$WORK/dst/kc/sub/b.txt")" = 2020-01-01 ] \
+  && [ "$(created "$WORK/dst/kc/sub")" = 2018-03-03 ] && [ "$(stat -f '%Sm' -t '%Y-%m-%d' "$WORK/dst/kc/a.txt")" = 2023-06-01 ] \
+  && echo "$OUT" | grep -q 'created dates set on 3 items' \
+  && ok "--keep-created restores created dates and keeps modified dates" \
+  || { bad "--keep-created"; echo "$OUT"; created "$WORK/dst/kc/a.txt"; created "$WORK/dst/kc/sub/b.txt"; created "$WORK/dst/kc/sub"; }
+kill $RECVP 2>/dev/null
+
 # launchd snapshot and restore against a fake launchctl and a scratch LaunchAgents folder
 LA="$(cd "$WORK" && pwd)/LaunchAgents"; mkdir -p "$LA"
 mkplist() { # label program

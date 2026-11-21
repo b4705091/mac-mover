@@ -61,10 +61,10 @@ node "$M" send --relay <ip> -rlptgoH --partial --zip <excludes> "$HOME/Gitlab/" 
   25 % fewer bytes cross the phone, which wins once its Wi-Fi is the limit. Every copy was exact.
 - Pass 1 can only start the folder: if it fails partway, go straight to pass 2, never rerun pass 1.
 - Use `-rlptgoH`, not `-a`: `-a` includes special files, and macOS's rsync stops on sockets
-  (git's `fsmonitor--daemon.ipc`). Finder tags and other extended attributes are not moved: the
-  user does not use them (`--tar-meta` would keep them, at a third of the speed).
-- Modified dates move with the files; created dates become the modified date (`--keep-created`
-  is not built yet).
+  (git's `fsmonitor--daemon.ipc`). Finder tags and other extended attributes are not moved
+  unless the user asks: `--tar-meta` keeps them, at a third of the speed.
+- Add `--keep-created` to pass 2: after the copy it sets each file's created date on the new Mac
+  to the original (otherwise it becomes the modified date). Modified dates always move.
 
 - `send` first dry-runs to find what the new Mac still lacks (`N files, X GB to send`), then logs
   `done / total  %  rate  ETA` every 10 s, and `sent X in T, R/s` at the end. Read that log to

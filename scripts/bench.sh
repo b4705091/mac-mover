@@ -35,24 +35,27 @@ for cap in $CAPS; do
     --allowlist "$WORK/allow.txt" --client "$ROOT/client/mover.mjs" > "$WORK/relay-$cap.log" 2>&1 &
   sleep 1.5
   $A $MOVER pair --relay $RELAY 2>/dev/null; $B $MOVER pair --relay $RELAY 2>/dev/null
-  for mode in rsync rsync-zip tar tar-zip tar-meta; do
+  for mode in ${MODES:-rsync rsync-zip tar tar-zip tar-meta rsync-p4 tar-p4 tar-zip-p4}; do
     rm -rf "${WORK:?}/dst"; mkdir -p "$WORK/dst"
-    $B $MOVER recv --relay $RELAY --root "$WORK/dst" --once 2>/dev/null &
+    $B $MOVER recv --relay $RELAY --root "$WORK/dst" --parallel 4 2>/dev/null &
     RECV=$!
     sleep 1
     case $mode in
-      rsync)     ARGS="-rlptgoH --whole-file $EXCL" ;;
-      rsync-zip) ARGS="--zip -rlptgoH --whole-file $EXCL" ;;
-      tar)       ARGS="--tar $EXCL" ;;
-      tar-zip)   ARGS="--tar --zip $EXCL" ;;
-      tar-meta)  ARGS="--tar-meta $EXCL" ;;
+      rsync)      ARGS="-rlptgoH --whole-file $EXCL" ;;
+      rsync-zip)  ARGS="--zip -rlptgoH --whole-file $EXCL" ;;
+      tar)        ARGS="--tar $EXCL" ;;
+      tar-zip)    ARGS="--tar --zip $EXCL" ;;
+      tar-meta)   ARGS="--tar-meta $EXCL" ;;
+      rsync-p4)   ARGS="--parallel 4 -rlptgoH --whole-file $EXCL" ;;
+      tar-p4)     ARGS="--parallel 4 --tar $EXCL" ;;
+      tar-zip-p4) ARGS="--parallel 4 --tar --zip $EXCL" ;;
     esac
     BEFORE=$(grep -c 'ended:' "$WORK/relay-$cap.log")
     t0=$(now)
     perl -e 'alarm 1800; exec @ARGV' $A $MOVER send --relay $RELAY --no-progress $ARGS "$SRC/" out/ >/dev/null 2>"$WORK/err"
     rc=$?
     t1=$(now)
-    wait $RECV
+    kill $RECV 2>/dev/null; wait $RECV 2>/dev/null
     sleep 0.3
     SENT=$(grep 'ended:' "$WORK/relay-$cap.log" | tail -n +$((BEFORE+1)) | perl -ne '
       if (/ended: ([\d.]+) (\w+) sent, ([\d.]+) (\w+) back/) { my %u=(B=>1e-6,KB=>1e-3,MB=>1,GB=>1000);

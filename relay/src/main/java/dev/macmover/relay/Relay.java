@@ -225,9 +225,11 @@ public final class Relay {
     long total = 0;
     String label = "";
     boolean zip = false;
+    String slot = "0"; // a receiver may wait on several slots at once, for parallel streams
     for (int i = 4; i < p.length; i++) {
       String t = p[i];
-      if (t.startsWith("total=")) { try { total = Long.parseLong(t.substring(6)); } catch (NumberFormatException ignored) {} }
+      if (t.startsWith("slot=") && t.length() <= 8) slot = t.substring(5);
+      else if (t.startsWith("total=")) { try { total = Long.parseLong(t.substring(6)); } catch (NumberFormatException ignored) {} }
       else if (t.startsWith("label=")) { try { label = new String(Base64.getDecoder().decode(t.substring(6)), StandardCharsets.UTF_8); } catch (IllegalArgumentException ignored) {} }
       else if (t.equals("zip=1")) zip = true;
       else if (!t.contains("=")) wanted = t;
@@ -245,21 +247,22 @@ public final class Relay {
       c.close();
       return;
     }
-    if (role.equals("recv")) waitAsReceiver(c, in, out, device);
+    if (role.equals("recv")) waitAsReceiver(c, in, out, device, slot);
     else connectSender(c, in, out, device, wanted, total, label, zip);
   }
 
-  private void waitAsReceiver(Socket c, InputStream in, OutputStream out, Device device)
+  private void waitAsReceiver(Socket c, InputStream in, OutputStream out, Device device, String slot)
       throws IOException, InterruptedException {
     Waiting w = new Waiting(c, in, device);
     Waiting old;
+    String key = device.fingerprint() + "#" + slot;
     synchronized (receivers) {
-      old = receivers.put(device.fingerprint(), w);
+      old = receivers.put(key, w);
       listener.waitingChanged(receivers.size());
     }
     if (old != null) {
-      // A newer receiver from the same Mac wins; tell the old one so it exits instead of
-      // reconnecting and stealing the next transfer.
+      // A newer receiver from the same Mac and slot wins; tell the old one so it exits instead
+      // of reconnecting and stealing the next transfer.
       try { writeLine(old.socket.getOutputStream(), "ERR replaced"); } catch (IOException ignored) {}
       closeQuietly(old.socket);
     }
@@ -272,7 +275,7 @@ public final class Relay {
       }
     }
     synchronized (receivers) {
-      receivers.remove(device.fingerprint(), w);
+      receivers.remove(key, w);
       listener.waitingChanged(receivers.size());
     }
     if (w.partner == null) {
@@ -289,13 +292,18 @@ public final class Relay {
     Waiting target = null;
     while (target == null) {
       synchronized (receivers) {
-        List<Waiting> candidates = new ArrayList<>();
-        for (Waiting w : receivers.values()) {
+        String chosenKey = null;
+        java.util.Set<String> macs = new java.util.HashSet<>();
+        for (Map.Entry<String, Waiting> e : receivers.entrySet()) {
+          Waiting w = e.getValue();
           if (w.device.fingerprint().equals(device.fingerprint())) continue;
-          if (wanted == null || w.device.fingerprint().equals(wanted)) candidates.add(w);
+          if (wanted != null && !w.device.fingerprint().equals(wanted)) continue;
+          macs.add(w.device.fingerprint());
+          if (chosenKey == null) chosenKey = e.getKey(); // any free slot of that Mac
         }
-        if (candidates.size() > 1) { writeLine(out, "ERR ambiguous"); c.close(); return; }
-        if (candidates.size() == 1) { target = candidates.get(0); receivers.remove(target.device.fingerprint()); }
+        // Two different Macs waiting: the sender must say which (--peer).
+        if (macs.size() > 1) { writeLine(out, "ERR ambiguous"); c.close(); return; }
+        if (chosenKey != null) target = receivers.remove(chosenKey);
         listener.waitingChanged(receivers.size());
       }
       if (target != null) break;

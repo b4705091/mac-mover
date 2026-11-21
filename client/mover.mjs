@@ -10,12 +10,13 @@ import {
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import {
-  appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync,
+  appendFileSync, chmodSync, existsSync, lstatSync, lutimesSync, mkdirSync, readdirSync, readFileSync, realpathSync,
+  statSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { connect } from 'node:net';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
 import { homedir, hostname } from 'node:os';
-import { isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const DEFAULT_PORT = 7177;
@@ -166,6 +167,7 @@ async function authenticate(addr, id, role, peerFp, hints = {}) {
   if (hints.total > 0) extra.push(`total=${Math.round(hints.total)}`);
   if (hints.label) extra.push(`label=${b64(Buffer.from(String(hints.label).slice(0, 80)))}`);
   if (hints.zip) extra.push('zip=1');
+  if (hints.slot !== undefined) extra.push(`slot=${hints.slot}`);
   sock.write(`MOVER2 AUTH ${role} ${b64(id.pub)}${extra.map((t) => ` ${t}`).join('')}\n`);
   let line = await rd.line();
   if (!line.startsWith('CHAL ')) { sock.destroy(); throw relayError(line); }
@@ -345,8 +347,8 @@ export function planReceive(cmd, opts) {
   throw new Error(`refused command kind ${cmd.kind}`);
 }
 
-async function serveOne(addr, id, opts) {
-  const { sock, rd, peer } = await authenticate(addr, id, 'recv');
+async function serveOne(addr, id, opts, slot = 0) {
+  const { sock, rd, peer } = await authenticate(addr, id, 'recv', undefined, { slot });
   const ch = await Channel.establish(sock, rd, id, peer, 'recv');
   log(`connected to "${peer.name}" (check ${checkNumber(peer.pub)})`);
   const first = await ch.recv();
@@ -360,6 +362,24 @@ async function serveOne(addr, id, opts) {
       const note = String(cmd.text || '').slice(0, 2000);
       log(`note from "${peer.name}": ${note}`);
       journal({ from: peer.name, kind: 'note', text: note, status: 0 });
+      await ch.send(F.EXIT, Buffer.from([0, 0, 0, 0]));
+      sock.end();
+      return { status: 0, dryRun: false };
+    }
+    if (cmd.kind === 'times') {
+      const root = resolveDest(String(cmd.dest || ''), opts.root);
+      const parts = [];
+      for (;;) {
+        const { type, payload } = await ch.recv();
+        if (type === F.DATA) parts.push(payload);
+        else if (type === F.EOF) break;
+        else throw new Error(`protocol: unexpected frame ${type}`);
+      }
+      const entries = JSON.parse(Buffer.concat(parts).toString('utf8'));
+      const r = applyTimes(root, Array.isArray(entries) ? entries : []);
+      const msg = `created dates set on ${r.set} items (${r.unchanged} already right, ${r.missing} not found or changed)`;
+      log(msg);
+      await ch.send(F.STDERR, Buffer.from(`mover (receiver): ${msg}\n`));
       await ch.send(F.EXIT, Buffer.from([0, 0, 0, 0]));
       sock.end();
       return { status: 0, dryRun: false };
@@ -418,11 +438,17 @@ function journal(entry) {
   } catch { /* best effort */ }
 }
 
+/** Waits on opts.parallel slots at once, so a --parallel sender can run that many streams. */
 export async function receive(addr, id, opts) {
+  const n = opts.parallel || 1;
+  await Promise.all(Array.from({ length: n }, (_, slot) => receiveLoop(addr, id, opts, slot)));
+}
+
+async function receiveLoop(addr, id, opts, slot) {
   for (;;) {
     let dryRun = false;
     try {
-      ({ dryRun } = await serveOne(addr, id, opts));
+      ({ dryRun } = await serveOne(addr, id, opts, slot));
     } catch (e) {
       log(e.message);
       if (/not approved|denied|took over/.test(e.message)) throw e;
@@ -515,10 +541,15 @@ export function progressPrinter(total, read) {
 }
 
 /** Sum of file sizes under the sources, skipping simple --exclude patterns (name or glob). */
-export function localTotal(sources, excludes = []) {
+/** A name test for simple --exclude patterns (a name or a glob, matched against each name). */
+export function excluder(excludes = []) {
   const res = excludes.map((p) => new RegExp(`^${p.replace(/\/+$/, '').replace(/[.+^${}()|[\]\\]/g, '\\$&')
     .replace(/\*/g, '[^/]*').replace(/\?/g, '[^/]')}$`));
-  const skip = (name) => res.some((r) => r.test(name));
+  return (name) => res.some((r) => r.test(name));
+}
+
+export function localTotal(sources, excludes = []) {
+  const skip = excluder(excludes);
   let total = 0;
   const walk = (p) => {
     let st;
@@ -542,18 +573,141 @@ function sendOptions(args) {
     tarMeta: !!takeOpt(args, '--tar-meta', false),
     tar: !!takeOpt(args, '--tar', false),
     progress: !takeOpt(args, '--no-progress', false),
+    keepCreated: !!takeOpt(args, '--keep-created', false),
+    parallel: Math.max(1, Math.min(16, Number(takeOpt(args, '--parallel') || 1) || 1)),
   };
   if (o.tarMeta) o.tar = true;
   if (args[0] === '--') args.shift();
   // A dry run of the caller's own has nothing to measure.
-  if (args.some((a) => a === '--dry-run' || /^-[a-zA-Z]*n[a-zA-Z]*$/.test(a))) o.progress = false;
+  if (args.some((a) => a === '--dry-run' || /^-[a-zA-Z]*n[a-zA-Z]*$/.test(a))) { o.progress = false; o.keepCreated = false; }
   return o;
+}
+
+/** The caller's arguments as rsync flags, excludes, sources and the destination. */
+function splitArgs(args) {
+  const dest = args[args.length - 1];
+  const rest = args.slice(0, -1);
+  const flags = []; const excludes = []; const sources = [];
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    if (a === '--exclude') { excludes.push(rest[i + 1]); flags.push(a, rest[++i]); }
+    else if (a.startsWith('--exclude=')) { excludes.push(a.slice(10)); flags.push(a); }
+    else if (a.startsWith('-')) flags.push(a);
+    else sources.push(a.replace(/^~(?=\/|$)/, homedir()));
+  }
+  return { flags, excludes, sources, dest };
 }
 
 async function send(addr, args) {
   const opts = sendOptions(args);
-  if (args.length < 2) throw new Error('usage: mover send --relay IP [--zip] [--tar] [rsync options] SRC... DEST');
-  if (opts.tar) return sendTar(addr, args, opts);
+  if (args.length < 2) throw new Error('usage: mover send --relay IP [--zip] [--tar] [--parallel N] [--keep-created] [rsync options] SRC... DEST');
+  let code;
+  if (opts.parallel > 1) code = await sendParallel(addr, args, opts);
+  else if (opts.tar) code = await sendTar(addr, args, opts);
+  else code = await sendRsync(addr, args, opts);
+  if (code === 0 && opts.keepCreated) code = await sendTimes(addr, args, opts);
+  return code;
+}
+
+/**
+ * Splits one source folder's entries into N groups of about equal size and sends them at once,
+ * one stream each: openrsync and the per-stream encryption each use one CPU core, so several
+ * streams go faster until the phone's Wi-Fi is the limit. The receiver needs --parallel N too.
+ */
+async function sendParallel(addr, args, opts) {
+  const { flags, excludes, sources, dest } = splitArgs(args);
+  if (sources.length !== 1 || !statSync(sources[0]).isDirectory()) throw new Error('--parallel takes one source folder');
+  const src = resolve(sources[0]);
+  const skip = excluder(excludes);
+  const entries = readdirSync(src).filter((n) => !skip(n)).map((n) => ({ n, size: localTotal([join(src, n)], excludes) }));
+  entries.sort((a, b) => b.size - a.size);
+  const groups = Array.from({ length: Math.min(opts.parallel, Math.max(1, entries.length)) }, () => ({ size: 0, names: [] }));
+  for (const e of entries) {
+    const g = groups.reduce((m, x) => (x.size < m.size ? x : m));
+    g.names.push(e.n); g.size += e.size;
+  }
+  const live = groups.filter((g) => g.names.length);
+  const total = live.reduce((s, g) => s + g.size, 0);
+  log(`${entries.length} entries, ${human(total)}, in ${live.length} parallel streams`);
+  mkdirSync(CONFIG_DIR, { recursive: true });
+  const files = live.map((_, i) => join(CONFIG_DIR, `progress-${process.pid}-${i}`));
+  const read = () => files.reduce((acc, f) => {
+    try { const [p, w] = readFileSync(f, 'utf8').trim().split(' ').map(Number); acc.plain += p || 0; acc.wire += w || 0; } catch { /* not started */ }
+    return acc;
+  }, { plain: 0, wire: 0 });
+  const stop = opts.progress ? progressPrinter(total, read) : () => {};
+  const self = fileURLToPath(import.meta.url);
+  const mode = [...(opts.zip ? ['--zip'] : []), ...(opts.tarMeta ? ['--tar-meta'] : opts.tar ? ['--tar'] : [])];
+  const codes = await Promise.all(live.map((g, i) => {
+    const child = spawn(process.execPath, [self, 'send', '--relay', addr, '--no-progress', ...mode, ...flags,
+      ...g.names.map((n) => join(src, n)), dest], {
+      stdio: ['ignore', 'inherit', 'inherit'],
+      env: { ...process.env, MOVER_PROGRESS_CHILD: files[i], MOVER_TOTAL: String(g.size), MOVER_LABEL: `${dest} ${i + 1}/${live.length}`, MOVER_QUIET: '1' },
+    });
+    return once(child, 'exit').then(([c]) => c ?? 1);
+  }));
+  stop();
+  for (const f of files) { try { writeFileSync(f, ''); } catch { /* ignore */ } }
+  return codes.find((c) => c !== 0) ?? 0;
+}
+
+/** Created dates do not survive a copy; this sends them after the files, for the receiver to set. */
+async function sendTimes(addr, args, opts) {
+  const { excludes, sources, dest } = splitArgs(args);
+  // Every mode follows rsync: SRC/ puts its contents into DEST, SRC lands as DEST/SRC.
+  const entries = collectTimes(sources, excludes);
+  const id = loadIdentity();
+  const { sock, rd, peer } = await authenticate(addr, id, 'send', process.env.MOVER_PEER, { label: `${dest} dates` });
+  const ch = await Channel.establish(sock, rd, id, peer, 'send');
+  ch.z = true;
+  await ch.send(F.CMD, Buffer.from(JSON.stringify({ kind: 'times', dest })));
+  await ch.sendData(Buffer.from(JSON.stringify(entries)));
+  await ch.send(F.EOF);
+  return drainReplies(ch, sock);
+}
+
+/** [relative path, created ms, modified ms] for everything under the sources, as it lands in DEST. */
+export function collectTimes(sources, excludes = [], asContents = (s) => s.endsWith('/')) {
+  const skip = excluder(excludes);
+  const out = [];
+  const walk = (abs, rel) => {
+    let st;
+    try { st = lstatSync(abs); } catch { return; }
+    if (!(st.isFile() || st.isDirectory() || st.isSymbolicLink())) return;
+    if (rel) out.push([rel, Math.round(st.birthtimeMs), Math.round(st.mtimeMs)]);
+    if (st.isDirectory()) {
+      let names = [];
+      try { names = readdirSync(abs); } catch { return; }
+      for (const n of names) if (!skip(n)) walk(join(abs, n), rel ? `${rel}/${n}` : n);
+    }
+  };
+  for (const s of sources) walk(resolve(s), asContents(s) ? '' : basename(resolve(s)));
+  return out;
+}
+
+/**
+ * Sets created dates under root. macOS has no call for it from here, but it pulls a file's created
+ * date back whenever its modified date is set earlier: so set modified = created, then the real
+ * modified date. Only for entries whose modified date matches (the same file arrived) and whose
+ * created date is earlier than its modified date; otherwise the created date cannot be moved.
+ */
+export function applyTimes(root, entries) {
+  const r = { set: 0, unchanged: 0, missing: 0 };
+  for (const [rel, birth, mtime] of entries) {
+    const p = resolve(root, rel);
+    const back = relative(root, p);
+    if (back.startsWith('..') || isAbsolute(back)) { r.missing++; continue; }
+    let st;
+    try { st = lstatSync(p); } catch { r.missing++; continue; }
+    if (Math.floor(st.mtimeMs / 1000) !== Math.floor(mtime / 1000)) { r.missing++; continue; }
+    if (!(birth < mtime) || Math.abs(st.birthtimeMs - birth) < 1000) { r.unchanged++; continue; }
+    const fn = st.isSymbolicLink() ? lutimesSync : utimesSync;
+    try { fn(p, st.atime, new Date(birth)); fn(p, st.atime, new Date(mtime)); r.set++; } catch { r.missing++; }
+  }
+  return r;
+}
+
+async function sendRsync(addr, args, opts) {
   const { host, port } = parseRelay(addr);
   const self = fileURLToPath(import.meta.url);
   if (/\s/.test(process.execPath + self)) throw new Error('node or mover.mjs sits in a path with spaces; move it');
@@ -563,7 +717,11 @@ async function send(addr, args) {
   const run = (extra, stdio, more = {}) => spawn(RSYNC, [...rsyncBase, ...extra, ...args.slice(0, -1), `${host}:${dest}`],
     { stdio, env: { ...env, ...more } });
 
-  if (!opts.progress) return once(run([], 'inherit'), 'exit').then(([code]) => code ?? 1);
+  if (!opts.progress) {
+    // A --parallel child reports its counts to the parent through MOVER_PROGRESS_CHILD.
+    const child = process.env.MOVER_PROGRESS_CHILD ? { MOVER_PROGRESS: process.env.MOVER_PROGRESS_CHILD } : {};
+    return once(run([], 'inherit', child), 'exit').then(([code]) => code ?? 1);
+  }
 
   // Pass 1: a dry run through the relay lists what is still missing on the receiver, with sizes.
   log('checking what the other Mac still needs...');
@@ -601,27 +759,35 @@ async function send(addr, args) {
  * it always sends everything (no resume, no skipping what is already there).
  */
 async function sendTar(addr, args, opts) {
-  const dest = args[args.length - 1];
-  const rest = args.slice(0, -1);
-  const excludes = [];
-  for (let i = 0; i < rest.length; i++) if (rest[i] === '--exclude') excludes.push(rest[++i]); else if (rest[i].startsWith('--exclude=')) excludes.push(rest[i].slice(10));
-  const sources = rest.filter((a, i) => !a.startsWith('-') && rest[i - 1] !== '--exclude');
-  if (sources.length !== 1) throw new Error('--tar takes exactly one source directory');
-  const src = resolve(sources[0].replace(/^~(?=\/|$)/, homedir()));
-  if (!statSync(src).isDirectory()) throw new Error('--tar needs a directory');
-  const total = opts.progress ? localTotal([src], excludes) : 0;
+  const { excludes, sources, dest } = splitArgs(args);
+  if (!sources.length) throw new Error('--tar needs a source');
+  // rsync's rule: a source ending in / sends its contents into DEST; otherwise the entry itself
+  // lands in DEST under its own name. Several sources (a --parallel group) share one parent.
+  let base; let names;
+  if (sources.length === 1 && sources[0].endsWith('/')) {
+    base = resolve(sources[0]);
+    if (!statSync(base).isDirectory()) throw new Error('--tar: SRC/ must be a folder');
+    names = ['.'];
+  } else {
+    base = resolve(sources[0], '..');
+    if (sources.some((s) => resolve(s, '..') !== base)) throw new Error('--tar sources must share one parent folder');
+    names = sources.map((s) => basename(resolve(s)));
+  }
+  const total = opts.progress ? localTotal(sources.map((s) => resolve(s)), excludes) : Number(process.env.MOVER_TOTAL || 0);
   const id = loadIdentity();
-  const { sock, rd, peer } = await authenticate(addr, id, 'send', process.env.MOVER_PEER, { total, label: dest, zip: opts.zip });
+  const { sock, rd, peer } = await authenticate(addr, id, 'send', process.env.MOVER_PEER,
+    { total, label: process.env.MOVER_LABEL || dest, zip: opts.zip });
   const ch = await Channel.establish(sock, rd, id, peer, 'send');
-  log(`connected to "${peer.name}" (check ${checkNumber(peer.pub)})`);
+  if (!process.env.MOVER_QUIET) log(`connected to "${peer.name}" (check ${checkNumber(peer.pub)})`);
   ch.z = opts.zip;
   await ch.send(F.CMD, Buffer.from(JSON.stringify({ kind: 'tar', dest, z: ch.z })));
+  const stopChild = reportProgress(ch, process.env.MOVER_PROGRESS_CHILD);
   // 64 KB blocks (-b 128) instead of bsdtar's 10 KB, so each encrypted frame is full. Without
   // --tar-meta, COPYFILE_DISABLE skips macOS extended attributes: reading them costs about 3x
   // the archive time on a repo, and they are mostly com.apple.provenance / quarantine marks.
-  const tarArgs = ['-c', '-b', '128', '-f', '-', '-C', src];
+  const tarArgs = ['-c', '-b', '128', '-f', '-', '-C', base];
   for (const e of excludes) tarArgs.push('--exclude', e);
-  tarArgs.push('.');
+  tarArgs.push(...names);
   const tarEnv = opts.tarMeta ? process.env : { ...process.env, COPYFILE_DISABLE: '1' };
   const tar = spawn('/usr/bin/tar', tarArgs, { stdio: ['ignore', 'pipe', 'inherit'], env: tarEnv });
   const stop = opts.progress ? progressPrinter(total, () => ({ plain: ch.plainOut || 0, wire: ch.wireOut || 0 })) : () => {};
@@ -634,6 +800,7 @@ async function sendTar(addr, args, opts) {
     return tarCode || status;
   } finally {
     stop();
+    stopChild();
   }
 }
 
@@ -723,15 +890,19 @@ const USAGE = `mover: copy files between two Macs through the phone relay.
 
   mover id                                 show this Mac's name and check number
   mover pair --relay PHONE_IP              ask the phone to approve this Mac (once per Mac)
-  mover recv --relay PHONE_IP [--root DIR] [--allow-delete] [--once]
-                                           on the new Mac: accept transfers into DIR (default: home)
-  mover send --relay PHONE_IP [--peer FP] [--zip] [--tar] [--no-progress] [rsync options] SRC... DEST
+  mover recv --relay PHONE_IP [--root DIR] [--parallel N] [--allow-delete] [--once]
+                                           on the new Mac: accept transfers into DIR (default: home),
+                                           up to N at once (default 1)
+  mover send --relay PHONE_IP [--peer FP] [--zip] [--tar] [--parallel N] [--keep-created]
+             [--no-progress] [rsync options] SRC... DEST
                                            on the old Mac: rsync SRC to DEST on the receiving Mac
                                            (DEST is relative to the receiver's --root)
-      --zip          compress what crosses the relay (skips data that does not shrink)
-      --tar          one directory as a tar stream: fastest first copy of many small files,
-                     but no resume; rerun without --tar to fill in after an interruption
-      --no-progress  skip the dry-run scan and the progress line
+      --zip           compress what crosses the relay (skips data that does not shrink)
+      --tar           a tar stream: fastest first copy of many small files, but no resume;
+                      rerun without --tar to fill in after an interruption
+      --parallel N    split one source folder into N streams (receiver needs --parallel N)
+      --keep-created  afterwards, set each file's created date on the receiver to the original
+      --no-progress   skip the dry-run scan and the progress line
   mover note --relay PHONE_IP TEXT         leave a message in the receiving Mac's log ("move complete")
   mover received [--last N]                on the receiving Mac: what arrived, with status and size
   mover launchd-snapshot [--out FILE]      old Mac: record ~/Library/LaunchAgents and which run
@@ -774,6 +945,7 @@ export async function main(argv) {
         root: takeOpt(args, '--root') || homedir(),
         allowDelete: !!takeOpt(args, '--allow-delete', false),
         once: !!takeOpt(args, '--once', false),
+        parallel: Math.max(1, Math.min(16, Number(takeOpt(args, '--parallel') || 1) || 1)),
       };
       mkdirSync(resolve(opts.root), { recursive: true });
       log(`this Mac is "${id.name}" (check ${checkNumber(id.pub)}); files land under ${resolve(opts.root)}`);
