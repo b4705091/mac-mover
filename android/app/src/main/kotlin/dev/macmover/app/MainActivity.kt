@@ -133,7 +133,7 @@ private fun MoverScreen(state: RelayState) {
   val tick = rememberTick(state)
   val context = LocalContext.current
   val running = state.running
-  val addrs = remember(tick) { Net.labeled() }
+  val addrs = remember(tick) { Net.labeled(context) }
   val transfers = remember(tick) { state.relay?.let { state.progress.snapshot(it.activeTransfers()) } ?: emptyList() }
   val devices = remember(tick) { state.allowlist.all() }
   val pending = remember(tick) { state.pending() }

@@ -174,7 +174,7 @@ public final class RelayService extends Service {
     if (!active.isEmpty()) {
       n = runningNotification(state.progress.describe(active), Progress.percent(active.get(0)));
     } else {
-      n = runningNotification("Listening on " + String.join(", ", Net.addresses()) + " port " + PORT);
+      n = runningNotification("Listening on " + String.join(", ", Net.addresses(this)) + " port " + PORT);
     }
     getSystemService(NotificationManager.class).notify(NOTE_RUN, n);
   }

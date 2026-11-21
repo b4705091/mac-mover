@@ -1,11 +1,18 @@
 package dev.macmover.app;
 
+import android.content.Context;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.NetworkInterface;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /** The phone's IPv4 addresses the Macs can dial: Wi-Fi and the hotspot. */
 final class Net {
@@ -18,14 +25,15 @@ final class Net {
     Addr(String ip, String kind) { this.ip = ip; this.kind = kind; }
   }
 
-  static List<String> addresses() {
+  static List<String> addresses(Context context) {
     List<String> out = new ArrayList<>();
-    for (Addr a : labeled()) out.add(a.ip);
+    for (Addr a : labeled(context)) out.add(a.ip);
     return out;
   }
 
   /** Hotspot addresses first: that is the network the Macs join when there is no shared Wi-Fi. */
-  static List<Addr> labeled() {
+  static List<Addr> labeled(Context context) {
+    Set<String> ownWifi = ownWifiInterfaces(context);
     List<Addr> hotspot = new ArrayList<>();
     List<Addr> other = new ArrayList<>();
     try {
@@ -36,9 +44,8 @@ final class Net {
         if (n.startsWith("rmnet") || n.startsWith("ccmni") || n.startsWith("tun") || n.startsWith("dummy")) continue;
         for (InetAddress a : Collections.list(ni.getInetAddresses())) {
           if (!(a instanceof Inet4Address) || a.isLoopbackAddress()) continue;
-          String ip = a.getHostAddress();
-          String kind = kind(n, ip);
-          (kind.equals("Hotspot") ? hotspot : other).add(new Addr(ip, kind));
+          String kind = kind(n, ownWifi);
+          (kind.equals("Hotspot") ? hotspot : other).add(new Addr(a.getHostAddress(), kind));
         }
       }
     } catch (Exception ignored) {
@@ -49,15 +56,42 @@ final class Net {
   }
 
   /**
-   * wlan0 is the Wi-Fi client on every phone we know of. The hotspot runs on another wireless
-   * interface (ap0, swlan0, wlan1, wlan2 ...) and the phone is that network's gateway, so its
-   * address ends in .1.
+   * The interfaces of the Wi-Fi networks this phone has joined, as Android reports them. The
+   * hotspot the phone serves is not one of its own networks, so its interface is never here.
+   * Null when Android does not say (no context, or the call failed).
    */
-  static String kind(String iface, String ip) {
-    if (iface.equals("wlan0")) return "Wi-Fi";
+  static Set<String> ownWifiInterfaces(Context context) {
+    if (context == null) return null;
+    try {
+      ConnectivityManager cm = context.getSystemService(ConnectivityManager.class);
+      Set<String> out = new HashSet<>();
+      for (Network nw : cm.getAllNetworks()) {
+        NetworkCapabilities caps = cm.getNetworkCapabilities(nw);
+        LinkProperties lp = cm.getLinkProperties(nw);
+        if (caps != null && lp != null && lp.getInterfaceName() != null
+            && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+          out.add(lp.getInterfaceName());
+        }
+      }
+      return out;
+    } catch (Exception e) {
+      return null;
+    }
+  }
+
+  /**
+   * A wireless address on one of the phone's own Wi-Fi networks is Wi-Fi; any other wireless
+   * address is the hotspot it serves. Neither the hotspot's interface name nor its address says
+   * so reliably: HyperOS serves its hotspot from 10.x.y.161, not .1. When Android does not report
+   * its networks (ownWifi null), wlan0 is taken for Wi-Fi and other wireless links for the hotspot.
+   */
+  static String kind(String iface, Set<String> ownWifi) {
     boolean wireless = iface.startsWith("wlan") || iface.startsWith("ap") || iface.startsWith("swlan")
         || iface.startsWith("softap") || iface.startsWith("wigig");
-    if (wireless) return ip.endsWith(".1") ? "Hotspot" : "Wi-Fi";
+    if (wireless) {
+      boolean own = ownWifi != null ? ownWifi.contains(iface) : iface.equals("wlan0");
+      return own ? "Wi-Fi" : "Hotspot";
+    }
     if (iface.startsWith("rndis") || iface.startsWith("ncm") || iface.startsWith("usb")) return "USB";
     if (iface.startsWith("eth")) return "Ethernet";
     return iface;
