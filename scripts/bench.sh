@@ -19,6 +19,14 @@ A="env MOVER_HOME=$WORK/a MOVER_NAME=old-mac"
 B="env MOVER_HOME=$WORK/b MOVER_NAME=new-mac"
 MOVER="node $ROOT/client/mover.mjs"
 now() { perl -MTime::HiRes=time -e 'printf "%.2f", time'; }
+# sums DIR: "md5 path" for files, "link path -> target" for symlinks, build dirs pruned, sorted
+sums() {
+  (cd "$1" && find . \( -name node_modules -o -name build -o -name .gradle -o -name target -o -name dist -o -name .next \) -prune \
+    -o -type f -print0 | xargs -0 md5 -r; find . \( -name node_modules -o -name build -o -name .gradle -o -name target -o -name dist -o -name .next \) -prune \
+    -o -type l -exec sh -c 'for l; do echo "link $l -> $(readlink "$l")"; done' _ {} +) | sort
+}
+sums "$SRC" > "$WORK/src.sums"
+echo "source: $(grep -vc '^link' "$WORK/src.sums") files, $(grep -c '^link' "$WORK/src.sums") symlinks"
 
 printf '%-10s %-12s %9s %10s %12s\n' cap mode seconds "MB/s" "relayed MB"
 for cap in $CAPS; do
@@ -27,17 +35,17 @@ for cap in $CAPS; do
     --allowlist "$WORK/allow.txt" --client "$ROOT/client/mover.mjs" > "$WORK/relay-$cap.log" 2>&1 &
   sleep 1.5
   $A $MOVER pair --relay $RELAY 2>/dev/null; $B $MOVER pair --relay $RELAY 2>/dev/null
-  SIZE=$(du -sk "$SRC" | cut -f1)
-  for mode in rsync rsync-zip tar tar-zip; do
+  for mode in rsync rsync-zip tar tar-zip tar-meta; do
     rm -rf "${WORK:?}/dst"; mkdir -p "$WORK/dst"
     $B $MOVER recv --relay $RELAY --root "$WORK/dst" --once 2>/dev/null &
     RECV=$!
     sleep 1
     case $mode in
-      rsync)     ARGS="-a --whole-file $EXCL" ;;
-      rsync-zip) ARGS="--zip -a --whole-file $EXCL" ;;
+      rsync)     ARGS="-rlptgoH --whole-file $EXCL" ;;
+      rsync-zip) ARGS="--zip -rlptgoH --whole-file $EXCL" ;;
       tar)       ARGS="--tar $EXCL" ;;
       tar-zip)   ARGS="--tar --zip $EXCL" ;;
+      tar-meta)  ARGS="--tar-meta $EXCL" ;;
     esac
     BEFORE=$(grep -c 'ended:' "$WORK/relay-$cap.log")
     t0=$(now)
@@ -47,11 +55,13 @@ for cap in $CAPS; do
     wait $RECV
     sleep 0.3
     SENT=$(grep 'ended:' "$WORK/relay-$cap.log" | tail -n +$((BEFORE+1)) | perl -ne '
-      if (/ended: ([\d.]+) (\w+) sent, ([\d.]+) (\w+) back/) { my %u=(B=>1e-6,KB=>1.024e-3,MB=>1.048576,GB=>1073.741824);
+      if (/ended: ([\d.]+) (\w+) sent, ([\d.]+) (\w+) back/) { my %u=(B=>1e-6,KB=>1e-3,MB=>1,GB=>1000);
         $t += $1*$u{$2} + $3*$u{$4} } END { printf "%.0f", $t }')
-    FILES=$(diff -rq "$SRC" "$WORK/dst/out" 2>/dev/null | grep -vcE 'Only in '"$SRC"'.*: (node_modules|build|\.gradle|target|dist|\.next)$')
+    # Compare names and MD5s of every file and link; diff -r gives up on symlink loops.
+    sums "$WORK/dst/out" > "$WORK/dst.sums"
+    FILES=$(diff "$WORK/src.sums" "$WORK/dst.sums" | grep -c '^[<>]')
     [ $rc -eq 0 ] || echo "  ($mode exited $rc: $(tail -1 "$WORK/err"))"
-    [ "$FILES" = 0 ] || echo "  ($mode: $FILES differences)"
+    [ "$FILES" = 0 ] || echo "  ($mode: $FILES lines differ in the checksum lists)"
     MB=$(perl -e "printf '%.0f', $(du -sk "$WORK/dst/out" | cut -f1)/1024")
     printf '%-10s %-12s %9.1f %10.1f %12s\n' "${cap:-0}" "$mode" "$(perl -e "print $t1-$t0")" "$(perl -e "print $MB/($t1-$t0)")" "$SENT"
   done

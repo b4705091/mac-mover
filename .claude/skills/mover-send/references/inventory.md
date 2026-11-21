@@ -7,7 +7,7 @@ large so the useful things land first.
 
 | Item | Excludes | Note |
 |---|---|---|
-| Dotfiles: `~/.zshrc ~/.zprofile ~/.bash_profile ~/.bashrc ~/.gitconfig ~/.gitignore_global ~/.npmrc ~/.yarnrc.yml` | | One call, existing files only, into the home folder: `send … -a ~/.zshrc ~/.gitconfig … ./` |
+| Dotfiles: `~/.zshrc ~/.zprofile ~/.bash_profile ~/.bashrc ~/.gitconfig ~/.gitignore_global ~/.npmrc ~/.yarnrc.yml` | | One call, existing files only, into the home folder: `send … -rlptgoH ~/.zshrc ~/.gitconfig … ./` |
 | Config inside caches: `~/.m2/settings.xml`, `~/.gradle/gradle.properties`, `~/.gradle/init.d/` | | The caches around them are skipped; these are not |
 | `~/.config/` | `mac-mover/` | `mac-mover/` holds this Mac's identity; the new Mac has its own |
 | `~/.claude/` | `plugins/cache/ shell-snapshots/ statsig/ todos/` | Sessions, memory, settings. Send last among Claude items, after other sessions are idle |
@@ -17,6 +17,20 @@ large so the useful things land first.
 
 Session history in `~/.claude` and `~/.codex` is keyed by absolute path. If the new Mac's home
 or project paths differ, say that old sessions will not show until the paths match.
+
+## Databases: dump, never copy their files
+
+A database's own files are tied to its exact version and are usually unreadable to the user.
+
+- **MySQL server** (`/usr/local/mysql`, Homebrew `mysql`): dump to the home folder with
+  `mysqldump --all-databases --single-transaction --routines --triggers --events | gzip > ~/mac-mover-dumps/mysql-<date>.sql.gz`,
+  then send that file. It needs the MySQL password, which only the user enters: ask them to run it
+  with `-p` themselves, or to save it once with `mysql_config_editor set --login-path=dump -u root -p`
+  and then use `--login-path=dump`. Never ask for the password in chat.
+- **Docker volumes** (`docker volume ls`): export a volume whose container is stopped with
+  `docker run --rm -v <vol>:/v:ro -v ~/mac-mover-dumps:/out alpine tar -czf /out/<vol>.tgz -C /v .`
+  and send the file; restore on the new Mac into a new volume the same way. Ask before stopping
+  a running container.
 
 ## Check before copying repos
 

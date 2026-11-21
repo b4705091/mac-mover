@@ -43,12 +43,22 @@ yes/no question each; never include them in a bulk yes.
 
 ## 3. Send
 
-Run one `send` per item, in the background, in the planned order. `DEST` is relative to the new
-Mac's home, so mirror the path:
+Run each item in the background, in the planned order. `DEST` is relative to the new Mac's home,
+so mirror the path. A folder goes in two passes; a few single files skip pass 1:
 
 ```bash
-node "$M" send --relay <ip> -a --partial <excludes> "$HOME/Gitlab/" Gitlab/
+# pass 1, first copy: one tar stream, compressed (fastest on many small files)
+node "$M" send --relay <ip> --tar --zip <excludes> "$HOME/Gitlab/" Gitlab/
+# pass 2: rsync fills anything pass 1 missed and resumes after an interruption
+node "$M" send --relay <ip> -rlptgoH --partial --zip <excludes> "$HOME/Gitlab/" Gitlab/
 ```
+
+- Measured on a 69,000-file repo: tar 47 MB/s against rsync's 28 MB/s, and with `--zip`
+  25 % fewer bytes cross the phone, which wins once its Wi-Fi is the limit. Every copy was exact.
+- Pass 1 can only start the folder: if it fails partway, go straight to pass 2, never rerun pass 1.
+- Use `-rlptgoH`, not `-a`: `-a` includes special files, and macOS's rsync stops on sockets
+  (git's `fsmonitor--daemon.ipc`). `--tar-meta` keeps Finder tags and other extended attributes,
+  at a third of the speed; use it only for folders the user says carry tags.
 
 - `send` first dry-runs to find what the new Mac still lacks (`N files, X GB to send`), then logs
   `done / total  %  rate  ETA` every 10 s, and `sent X in T, R/s` at the end. Read that log to

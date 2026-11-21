@@ -537,7 +537,13 @@ export function localTotal(sources, excludes = []) {
 
 /** Splits mover's own send options from the rsync ones. */
 function sendOptions(args) {
-  const o = { zip: !!takeOpt(args, '--zip', false), tar: !!takeOpt(args, '--tar', false), progress: !takeOpt(args, '--no-progress', false) };
+  const o = {
+    zip: !!takeOpt(args, '--zip', false),
+    tarMeta: !!takeOpt(args, '--tar-meta', false),
+    tar: !!takeOpt(args, '--tar', false),
+    progress: !takeOpt(args, '--no-progress', false),
+  };
+  if (o.tarMeta) o.tar = true;
   if (args[0] === '--') args.shift();
   // A dry run of the caller's own has nothing to measure.
   if (args.some((a) => a === '--dry-run' || /^-[a-zA-Z]*n[a-zA-Z]*$/.test(a))) o.progress = false;
@@ -610,10 +616,14 @@ async function sendTar(addr, args, opts) {
   log(`connected to "${peer.name}" (check ${checkNumber(peer.pub)})`);
   ch.z = opts.zip;
   await ch.send(F.CMD, Buffer.from(JSON.stringify({ kind: 'tar', dest, z: ch.z })));
-  const tarArgs = ['-c', '-f', '-', '-C', src];
+  // 64 KB blocks (-b 128) instead of bsdtar's 10 KB, so each encrypted frame is full. Without
+  // --tar-meta, COPYFILE_DISABLE skips macOS extended attributes: reading them costs about 3x
+  // the archive time on a repo, and they are mostly com.apple.provenance / quarantine marks.
+  const tarArgs = ['-c', '-b', '128', '-f', '-', '-C', src];
   for (const e of excludes) tarArgs.push('--exclude', e);
   tarArgs.push('.');
-  const tar = spawn('/usr/bin/tar', tarArgs, { stdio: ['ignore', 'pipe', 'inherit'] });
+  const tarEnv = opts.tarMeta ? process.env : { ...process.env, COPYFILE_DISABLE: '1' };
+  const tar = spawn('/usr/bin/tar', tarArgs, { stdio: ['ignore', 'pipe', 'inherit'], env: tarEnv });
   const stop = opts.progress ? progressPrinter(total, () => ({ plain: ch.plainOut || 0, wire: ch.wireOut || 0 })) : () => {};
   (async () => {
     for await (const b of tar.stdout) await ch.sendData(b);
