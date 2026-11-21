@@ -90,6 +90,7 @@ What moves: files, folders, symlinks, hard links (`-H`), permissions, modified d
 ```bash
 scripts/test-e2e.sh                       # relay + two Mac identities + real rsync, on this Mac
 scripts/test-mysql.sh                     # MySQL 8.0 -> 8.4 LTS dump and account load, in Docker
+scripts/direct-probe.mjs                  # can two firewalled Macs connect? both dial at once, none listens
 cd android && ./gradlew assembleRelease   # 1 MB APK in app/build/outputs/apk/release/ (R8)
 scripts/test-android.sh [apk]             # on an emulator or a phone over adb: pairing, 200 MB, deep Doze
 ```
@@ -106,10 +107,35 @@ javac --release 11 -d build/relay relay/src/main/java/dev/macmover/relay/*.java
 java -cp build/relay dev.macmover.relay.DesktopMain --client client/mover.mjs   # asks y/N per pairing
 ```
 
+## Speed
+
+Wi-Fi sets the speed, not the software (through a relay on one Mac, no Wi-Fi: 105 MB/s for one
+big file over rsync, 236 MB/s as a tar stream, about 59 MB/s for many small files). Every
+relayed byte crosses the air once into the phone and once out of it, so the phone's **hotspot**
+(5 GHz) should beat home Wi-Fi, where each byte also passes through the router (not yet
+measured on a hotspot). On home Wi-Fi a real phone relayed 15 MB/s for incompressible data
+and 26 MB/s for a compressed code tree.
+
+A cable between the Macs would be far faster, but managed Macs often block every incoming
+connection, and a normal link needs one side to accept one. `scripts/direct-probe.mjs` tests
+the way around that: neither Mac listens, both dial each other at once, and TCP joins the two
+calls (simultaneous open). Run it on both Macs with the cable in; with no arguments it lists the
+addresses (the cable is `bridge0`, `169.254.x.x`). Only random filler crosses. Turn the VPN off
+first, or pass `--local <this Mac's cable address>`: a VPN can claim local routes and turn a
+working link into a false `NOT CONNECTED`.
+
+```bash
+node scripts/direct-probe.mjs --me 7301 --peer <other Mac>:7302    # Mac A
+node scripts/direct-probe.mjs --me 7302 --peer <other Mac>:7301    # Mac B, within a minute
+```
+
+`CONNECTED` and a rate means a direct mode is worth building; `NOT CONNECTED` means use the hotspot.
+
 ## Not done yet
 
-- Not yet run on a real phone between two real Macs. The first on-device check: hotspot on,
-  VPN off on the Mac, push 1 GB, record whether it connects and the MB/s.
+- A direct Mac-to-Mac mode: only the probe exists, untested between two firewalled Macs.
+- Not yet run between two real Macs. On a real phone over home Wi-Fi, one Mac sending to
+  itself through the phone: pairing works, copies are identical, speed as under Speed.
 - The relay drops a waiting receiver that silently vanished only when a sender
   tries it; the receiver reconnects on its own, so the sender just retries.
 
