@@ -112,9 +112,18 @@ java -cp build/relay dev.macmover.relay.DesktopMain --client client/mover.mjs   
 Wi-Fi sets the speed, not the software (through a relay on one Mac, no Wi-Fi: 105 MB/s for one
 big file over rsync, 236 MB/s as a tar stream, about 59 MB/s for many small files). Every
 relayed byte crosses the air once into the phone and once out of it, so the phone's **hotspot**
-(5 GHz) should beat home Wi-Fi, where each byte also passes through the router (not yet
-measured on a hotspot). On home Wi-Fi a real phone relayed 15 MB/s for incompressible data
-and 26 MB/s for a compressed code tree.
+(5 GHz) beats home Wi-Fi, where each byte also passes through the router. Measured through a real
+phone (one Mac sending to itself, so the same two trips through the air as two Macs):
+
+| Data | Home Wi-Fi | Hotspot, 5 GHz |
+|---|---|---|
+| 315 MB incompressible, rsync | 15 MB/s | 29-34 MB/s |
+| 315 MB incompressible, tar | | 39-40 MB/s |
+| 64,000-file code tree, tar --zip, 1 stream | | 22-24 MB/s |
+| same, tar --zip --parallel 4 | 26 MB/s | 30-32 MB/s |
+| same, rsync --zip | | 12-15 MB/s |
+
+Four streams beat one on the hotspot. Set the hotspot band to 5 GHz (not measured on 2.4 GHz).
 
 A cable between the Macs would be far faster, but managed Macs often block every incoming
 connection, and a normal link needs one side to accept one. `scripts/direct-probe.mjs` tests
