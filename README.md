@@ -40,13 +40,12 @@ old Mac ──out──▶  phone relay  ◀──out── new Mac
    sources), open **Mac Mover**, tap **Start relay**, and allow notifications.
    Turn on the phone's hotspot and join both Macs to it (or put all three on one
    Wi-Fi that lets devices reach each other). The app lists the address to use.
-2. **New Mac, with Claude Code installed:** copy the prompt the app shows into Claude.
-   It fetches `client/agent.md` from the relay (with the phone's address filled in)
-   and follows it: installs the latest Node LTS from the official tarball into
-   `~/.local` after checking its SHA-256 (no admin rights, no Homebrew), fetches
-   the client, pairs, and starts the receiver. Steps 3 and the pairing in this
-   step are then done for that Mac. `scripts/rehearse-runbook.sh` runs the same
-   runbook on a throwaway home folder.
+2. **New Mac:** it does not have this repo yet (the repo is private, and `git` on a fresh Mac
+   is only a stub), so the phone serves what it needs. Copy the prompt the app shows into
+   Claude Code; Claude fetches `client/agent.md` from the phone and follows it: installs the
+   latest Node LTS into `~/.local` after checking its SHA-256 (no admin rights), fetches the
+   client, pairs, and starts the receiver. A Mac that has the repo runs `/mover-receive`,
+   which follows the same runbook. `scripts/rehearse-runbook.sh` runs it on a throwaway home.
 
    **By hand, or on the old Mac:** Node 20 or later, then:
    ```bash
