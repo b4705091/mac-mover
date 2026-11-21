@@ -1,5 +1,5 @@
 ---
-name: send
+name: mover-send
 description: "Copy this Mac's files to a new Mac through the phone relay."
 argument-hint: "<phone-ip> [folder ...]"
 disable-model-invocation: true
@@ -11,11 +11,11 @@ allowed-tools:
 
 # Send this Mac's files to the new Mac
 
-The phone runs the Mac Mover relay; the new Mac runs the receiver (`/mac-mover:receive`, or the
+The phone runs the Mac Mover relay; the new Mac runs the receiver (`/mover-receive`, or the
 prompt the phone app copies). You run the sending side here. Every Bash call starts with:
 
 ```bash
-M="<this skill's base directory>/../../client/mover.mjs"; [ -f "$M" ] || { echo "mover.mjs not found"; exit 1; }
+M="<this skill's base directory>/../../../client/mover.mjs"; [ -f "$M" ] || { echo "mover.mjs not found"; exit 1; }
 ```
 
 ## 1. Reach and pair

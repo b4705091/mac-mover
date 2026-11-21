@@ -1,7 +1,0 @@
-{
-  "name": "mac-mover",
-  "version": "0.1.0",
-  "description": "Move files between two Macs through a phone relay both dial out to: phone-approved pairing, end-to-end encryption, resumable rsync.",
-  "author": { "name": "Anuchit Ratanaparadorn" },
-  "keywords": ["macos", "migration", "rsync", "relay"]
-}

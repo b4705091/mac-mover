@@ -99,16 +99,11 @@ java -cp build/relay dev.macmover.relay.DesktopMain --client client/mover.mjs   
 
 ## As Claude Code commands
 
-The repo is also a one-plugin marketplace with two commands you type (Claude never runs them
-on its own):
+Project skills in `.claude/skills/`, available when Claude Code runs in this repo. You type
+them; Claude never runs them on its own.
 
-```bash
-claude plugin marketplace add ~/ai/mac-mover
-claude plugin install mac-mover@mac-mover
-```
-
-- `/mac-mover:send <phone-ip>` on the old Mac: pairs, measures and proposes what to copy
+- `/mover-send <phone-ip>` on the old Mac: pairs, measures and proposes what to copy
   (skipping caches, old toolchains and cloud-synced folders, asking about each secret), sends
   each item with resume, then verifies with a dry run.
-- `/mac-mover:receive <phone-ip>` on a Mac that has the plugin. A fresh Mac uses the prompt
-  the phone app copies instead; it needs nothing installed.
+- `/mover-receive <phone-ip>` on a Mac that has this repo. A fresh Mac uses the prompt the
+  phone app copies instead; it needs nothing installed.
