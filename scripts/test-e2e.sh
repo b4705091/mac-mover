@@ -267,6 +267,41 @@ grep -q "^bootstrap gui/$(id -u) $LA/my.runs.plist" "$WORK/launchctl.log" && gre
   && ok "launchd restore starts what ran, disables what was off, waits on missing programs, skips vendor agents" \
   || { bad "launchd restore apply"; echo "$OUT"; cat "$WORK/launchctl.log"; }
 
+# Move report: each planned folder checked against the new Mac, skips sized, the rest listed
+H="$WORK/home"
+mkdir -p "$H/done/node_modules/pkg" "$H/half" "$H/todo" "$H/cache" "$H/forgot" "$H/Library/Caches"
+for i in 1 2 3; do echo "d$i" > "$H/done/f$i"; echo "h$i" > "$H/half/f$i"; echo "t$i" > "$H/todo/f$i"; done
+echo dep > "$H/done/node_modules/pkg/index.js"; head -c 50000 /dev/urandom > "$H/cache/blob"; echo x > "$H/forgot/note"; : > "$H/.DS_Store"
+cat > "$WORK/plan.json" <<EOF
+{"copy": [
+  {"name": "done", "src": ["$H/done/"], "dest": "rep/done/", "exclude": ["@build"]},
+  {"name": "half", "src": ["$H/half/"], "dest": "rep/half/"},
+  {"name": "todo", "src": ["$H/todo/"], "dest": "rep/todo/"}],
+ "skip": [{"path": "$H/cache", "reason": "cache, rebuilt"}],
+ "redo": ["make a new SSH key"]}
+EOF
+limit 90 $B $MOVER recv --relay "$RELAY" --root "$WORK/dst" 2>"$WORK/recvr.err" &
+RECV=$!
+sleep 1
+# The relay may still hold the killed --parallel receivers above; a send that meets one fails once
+# and is rerun, as the skill reruns a failed send.
+resend() { for _ in 1 2 3; do limit 30 $A $MOVER send --relay "$RELAY" --no-progress -rlptgoH "$@" 2>/dev/null && return 0; sleep 1; done; return 1; }
+resend --exclude node_modules/ "$H/done/" rep/done/
+resend "$H/half/" rep/half/
+echo h4 > "$H/half/f4"
+OUT=$(limit 60 $A $MOVER report --relay "$RELAY" --plan "$WORK/plan.json" --home "$H" --out "$WORK/report.html" 2>&1)
+kill $RECV 2>/dev/null; wait $RECV 2>/dev/null
+echo "$OUT" | grep -qE '^copied +done +done  \(3 files' && echo "$OUT" | grep -qE '^copied +partial +half .*1 files, .* missing' \
+  && echo "$OUT" | grep -qE '^copied +not started +todo' && ok "report: complete, incomplete and not started, build output not counted" || { bad "report copy status"; echo "$OUT"; }
+echo "$OUT" | grep -qE "^skipped +[0-9.]+ KB +$H/cache  cache, rebuilt" && echo "$OUT" | grep -q '^redo       make a new SSH key' \
+  && ok "report: skips with size and reason, redo list" || { bad "report skips"; echo "$OUT"; }
+[ "$(echo "$OUT" | grep '^undecided' | sed 's/.*\///' | tr '\n' ' ')" = "forgot " ] \
+  && ok "report: only the undecided folder is listed (not Library, .DS_Store or planned ones)" || { bad "report undecided"; echo "$OUT"; }
+grep -q '<b>1 / 3</b>folders complete' "$WORK/report.html" && grep -q 'forgot' "$WORK/report.html" && ! grep -qiE '<script|https?://' "$WORK/report.html" \
+  && ok "report page written, self-contained" || bad "report page"
+OUT=$($A $MOVER report --plan "$WORK/plan.json" --home "$H" --out "$WORK/report2.html" 2>&1)
+[ "$(echo "$OUT" | grep -c '^copied     unchecked')" = 3 ] && ok "report without a relay marks folders unchecked" || { bad "report offline"; echo "$OUT"; }
+
 echo "---"
 echo "$PASS passed, $FAIL failed"
 [ $FAIL -eq 0 ]

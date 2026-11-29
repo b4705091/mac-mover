@@ -72,7 +72,10 @@ old Mac ──out──▶  phone relay  ◀──out── new Mac
    (dry run, then `--apply`) on the new one once its tools are installed.
 
 Progress (`done / total  %  rate  ETA`) shows on the sending Mac and in the phone app. On the
-new Mac, `mover received` lists what arrived. `node mover.mjs` with no arguments prints the
+new Mac, `mover received` lists what arrived. To see that nothing was forgotten, `mover report`
+on the old Mac checks every folder in the private plan against the new Mac and writes a page
+(`~/mac-mover-dumps/move-report.html`): copied and complete, left behind on purpose and why, and
+anything in the home folder nobody decided on. `node mover.mjs` with no arguments prints the
 full usage.
 
 What moves: files, folders, symlinks, hard links (`-H`), permissions, modified dates, and with

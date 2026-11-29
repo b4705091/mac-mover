@@ -41,9 +41,10 @@ show one table: what goes, what is skipped and why, the size. Ask once with AskU
 (copy as planned / change the list). Secrets in the inventory's ask-first group get their own
 yes/no question each; never include them in a bulk yes.
 
-Save the agreed plan (items, excludes, decisions such as volumes left behind) to
-`~/.config/mac-mover/plan.md` and reuse it on reruns. It is the user's private list: never write
-it, or any path, name or decision of theirs, into this repository.
+Save the agreed plan to `~/.config/mac-mover/plan.json` in the shape
+[references/report.md](references/report.md) gives (copy items with excludes, skips with a reason,
+things to redo) and reuse it on reruns. It is the user's private list: never write it, or any path,
+name or decision of theirs, into this repository.
 
 ## 3. Send
 
@@ -85,11 +86,12 @@ node "$M" send --relay <ip> -rlptgoH --partial --zip --keep-created <excludes> "
 
 ## 4. Verify and report
 
-Rerun each item as a dry run with `-n -i` added (same sources, excludes and DEST): no lines on
-stdout means it is complete; each line is a file still missing or different. That compares size
-and modification time. Every byte already crossed under an authenticated encryption check and
-rsync's whole-file checksum; for a content recheck the user asks for, add `-c` to the dry run (it
-reads every file on both Macs, so it takes about as long as the copy).
+Run `node "$M" report --relay <ip>`: it dry-runs every plan item against the new Mac (size and
+modified time of each file) and writes `~/mac-mover-dumps/move-report.html`; `open` it for the user.
+Complete means nothing missing. Every byte already crossed under an authenticated encryption check
+and rsync's whole-file checksum; for a content recheck the user asks for, rerun an item as a dry run
+with `-n -i -c` (it reads every file on both Macs, so it takes about as long as the copy). Its
+"Not decided" list is home-folder content in neither list: ask about it before calling the move done.
 
 The person may keep working while the copy runs. Before they switch Macs, ask them to quit
 Claude Code sessions, editors and other apps that write into the copied folders, then rerun pass 2
@@ -104,5 +106,4 @@ Then tell the new Mac the move is done, so its Claude stops waiting:
 node "$M" note --relay <ip> "move complete: <n> items, <total size>"
 ```
 
-Report a table of items, size, and complete / incomplete, plus anything skipped that the user
-should reinstall or re-download on the new Mac.
+Rerun the report after any catch-up, and report its summary line and the not-decided items.

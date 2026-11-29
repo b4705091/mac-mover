@@ -884,6 +884,157 @@ export function launchdRestore(state, { apply = false } = {}) {
   return lines;
 }
 
+// ---------- move report ----------
+
+/** "@build" in a plan's exclude list stands for these: build output rebuilt on the new Mac. */
+const BUILD_EXCLUDES = ['node_modules/', 'build/', 'target/', 'dist/', '.gradle/', '.next/', '.turbo/', 'out/',
+  '.venv/', '__pycache__/', '.DS_Store', '*.hprof', 'tmp_pack_*'];
+/** Home entries that are never a decision: system, Finder and this tool's own state. */
+const HOME_NOISE = new Set(['Library', '.DS_Store', '.CFUserTextEncoding', '.Trash', '.localized']);
+
+const expandHome = (p, home) => p.replace(/^~(?=\/|$)/, home);
+
+/** Files and bytes under the sources, skipping the excludes the copy skips. */
+export function measure(sources, excludes = []) {
+  const skip = excluder(excludes);
+  const r = { files: 0, bytes: 0 };
+  const walk = (p) => {
+    let st;
+    try { st = lstatSync(p); } catch { return; }
+    if (st.isDirectory()) {
+      let names = [];
+      try { names = readdirSync(p); } catch { return; }
+      for (const n of names) if (!skip(n)) walk(join(p, n));
+    } else if (st.isFile() || st.isSymbolicLink()) { r.files++; r.bytes += st.isFile() ? st.size : 0; }
+  };
+  for (const s of sources) walk(s);
+  return r;
+}
+
+/** Size of one path as du reports it (fast on caches with millions of files); 0 when unreadable. */
+function duBytes(p) {
+  try { return Number(execFileSync('/usr/bin/du', ['-sk', p], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\t')[0]) * 1024 || 0; } catch { return 0; }
+}
+
+/** A plan's copy items with ~ expanded and "@build" replaced. */
+export function planItems(plan, home) {
+  return (plan.copy || []).map((c) => ({
+    name: c.name || c.dest,
+    src: (Array.isArray(c.src) ? c.src : [c.src]).map((s) => expandHome(s, home)),
+    dest: c.dest,
+    exclude: (c.exclude || []).flatMap((e) => (e === '@build' ? BUILD_EXCLUDES : [e])),
+  }));
+}
+
+/**
+ * Home entries the plan neither copies nor skips: where a forgotten folder shows up. An entry
+ * counts as decided when a copy source or a skip path is the entry or lies inside it.
+ */
+export function undecided(home, items, skips) {
+  const decided = [...items.flatMap((i) => i.src), ...skips.map((s) => s.path)].map((p) => resolve(p));
+  return readdirSync(home).filter((n) => !HOME_NOISE.has(n)).filter((n) => {
+    const p = resolve(home, n);
+    return !decided.some((d) => d === p || d.startsWith(`${p}/`));
+  });
+}
+
+/** What the new Mac still lacks for one item: a dry run through the relay, files only. */
+function lacking(addr, item) {
+  const self = fileURLToPath(import.meta.url);
+  const args = [self, 'send', '--relay', addr, '--no-progress', '-rlptgoH', '-n', '--out-format=%l %n',
+    ...item.exclude.flatMap((e) => ['--exclude', e]), ...item.src, item.dest];
+  return new Promise((done) => {
+    const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    let out = ''; let err = '';
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('exit', (code) => {
+      if (code !== 0) { done({ error: (err.trim().split('\n').pop() || `exit ${code}`).replace(/^mover: /, '') }); return; }
+      const r = { files: 0, bytes: 0 };
+      for (const l of out.split('\n')) {
+        const m = /^(\d+) (.*[^/])$/.exec(l);
+        if (m) { r.files++; r.bytes += Number(m[1]); }
+      }
+      done(r);
+    });
+  });
+}
+
+/** Builds the report's data: each copy item checked against the new Mac, then skips and the rest. */
+export async function buildReport(plan, { addr, home }) {
+  const items = planItems(plan, home);
+  const skips = (plan.skip || []).map((s) => ({ ...s, path: expandHome(s.path, home) }));
+  const copied = [];
+  for (const it of items) {
+    const local = measure(it.src, it.exclude);
+    // A receiver that just finished a transfer can be mid-reconnect: the first dial then fails, so retry.
+    let left = { error: 'not checked (no --relay)' };
+    for (let i = 0; addr && i < 3; i++) {
+      left = await lacking(addr, it);
+      if (!left.error) break;
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+    const status = left.error ? 'unchecked' : left.files === 0 ? 'done' : left.files >= local.files ? 'not started' : 'partial';
+    copied.push({ name: it.name, dest: it.dest, local, left, status });
+  }
+  const skipped = skips.map((s) => ({ path: s.path, reason: s.reason || '', bytes: existsSync(s.path) ? duBytes(s.path) : 0 }));
+  const open = undecided(home, items, skips).map((n) => {
+    const p = join(home, n);
+    let mtime = '';
+    try { mtime = lstatSync(p).mtime.toISOString().slice(0, 10); } catch { /* gone */ }
+    return { path: p, bytes: duBytes(p), mtime };
+  }).sort((a, b) => b.bytes - a.bytes);
+  return { time: new Date().toISOString(), home, copied, skipped, open, redo: plan.redo || [] };
+}
+
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+
+/** The report as one self-contained page: no scripts, no fonts or images from the web. */
+export function reportHtml(r) {
+  const short = (p) => (p.startsWith(`${r.home}/`) ? `~/${p.slice(r.home.length + 1)}` : p);
+  const done = r.copied.filter((c) => c.status === 'done');
+  const copiedBytes = r.copied.reduce((s, c) => s + c.local.bytes, 0);
+  const label = { done: 'complete', partial: 'incomplete', 'not started': 'not started', unchecked: 'not checked' };
+  const leftText = (c) => (c.left.error ? esc(c.left.error) : c.left.files ? `${c.left.files.toLocaleString()} files, ${human(c.left.bytes)} missing` : 'identical');
+  const rows = (list, f) => list.map(f).join('') || '<tr><td colspan="4" class="muted">none</td></tr>';
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Move report</title><style>
+:root{--bg:#fafaf9;--fg:#1c1917;--muted:#78716c;--card:#fff;--line:#e7e5e4;--ok:#15803d;--okbg:#dcfce7;--warn:#b45309;--warnbg:#fef3c7;--bad:#b91c1c;--badbg:#fee2e2;--skip:#57534e;--skipbg:#f5f5f4}
+@media (prefers-color-scheme:dark){:root{--bg:#1c1917;--fg:#f5f5f4;--muted:#a8a29e;--card:#292524;--line:#44403c;--ok:#86efac;--okbg:#14532d;--warn:#fcd34d;--warnbg:#78350f;--bad:#fca5a5;--badbg:#7f1d1d;--skip:#d6d3d1;--skipbg:#44403c}}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.5 -apple-system,BlinkMacSystemFont,sans-serif}
+main{max-width:980px;margin:0 auto;padding:32px 16px}h1{margin:0 0 4px;font-size:28px}h2{margin:32px 0 8px;font-size:18px}
+.muted{color:var(--muted)}.sum{display:flex;flex-wrap:wrap;gap:12px;margin:20px 0}
+.tile{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:12px 16px;min-width:150px}.tile b{display:block;font-size:22px}
+table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--line);border-radius:14px;overflow:hidden}
+th,td{text-align:left;padding:8px 12px;border-top:1px solid var(--line);vertical-align:top}th{border-top:0;font-size:13px;color:var(--muted);font-weight:600}
+td.n{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}code{font:13px ui-monospace,Menlo,monospace}
+.pill{display:inline-block;padding:1px 10px;border-radius:999px;font-size:13px;font-weight:600}
+.done{color:var(--ok);background:var(--okbg)}.partial,.unchecked{color:var(--warn);background:var(--warnbg)}.not-started{color:var(--bad);background:var(--badbg)}.skip{color:var(--skip);background:var(--skipbg)}
+ul{background:var(--card);border:1px solid var(--line);border-radius:14px;margin:0;padding:12px 32px}
+</style></head><body><main>
+<h1>Move report</h1><div class="muted">${esc(r.time.replace('T', ' ').slice(0, 16))} UTC · old Mac's view, checked against the new Mac through the relay</div>
+<div class="sum"><div class="tile"><b>${done.length} / ${r.copied.length}</b>folders complete</div>
+<div class="tile"><b>${human(copiedBytes)}</b>planned to copy</div>
+<div class="tile"><b>${r.skipped.length}</b>left behind on purpose</div>
+<div class="tile"><b>${r.open.length}</b>not decided</div></div>
+<h2>Copied</h2><p class="muted">Complete means a dry run found nothing missing or different on the new Mac (size and modified time of every file).</p>
+<table><tr><th>Folder</th><th class="n">Files here</th><th class="n">Size here</th><th>On the new Mac</th></tr>
+${rows(r.copied, (c) => `<tr><td><code>${esc(c.name)}</code></td><td class="n">${c.local.files.toLocaleString()}</td><td class="n">${human(c.local.bytes)}</td><td><span class="pill ${c.status.replace(' ', '-')}">${label[c.status]}</span> <span class="muted">${leftText(c)}</span></td></tr>`)}
+</table>
+<h2>Left behind on purpose</h2>
+<table><tr><th>Path</th><th class="n">Size</th><th colspan="2">Why</th></tr>
+${rows(r.skipped, (s) => `<tr><td><code>${esc(short(s.path))}</code></td><td class="n">${human(s.bytes)}</td><td colspan="2"><span class="pill skip">skipped</span> ${esc(s.reason)}</td></tr>`)}
+</table>
+<h2>Not decided</h2><p class="muted">In the home folder but in neither list. Anything you need here is not on the new Mac.</p>
+<table><tr><th>Path</th><th class="n">Size</th><th colspan="2">Last changed</th></tr>
+${rows(r.open, (o) => `<tr><td><code>${esc(short(o.path))}</code></td><td class="n">${human(o.bytes)}</td><td colspan="2"><span class="pill partial">not decided</span> <span class="muted">${esc(o.mtime)}</span></td></tr>`)}
+</table>
+<h2>To redo on the new Mac</h2>
+${r.redo.length ? `<ul>${r.redo.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="muted">Nothing listed.</p>'}
+</main></body></html>
+`;
+}
+
 // ---------- CLI ----------
 
 const USAGE = `mover: copy files between two Macs through the phone relay.
@@ -905,6 +1056,10 @@ const USAGE = `mover: copy files between two Macs through the phone relay.
       --no-progress   skip the dry-run scan and the progress line
   mover note --relay PHONE_IP TEXT         leave a message in the receiving Mac's log ("move complete")
   mover received [--last N]                on the receiving Mac: what arrived, with status and size
+  mover report --relay PHONE_IP [--plan FILE] [--out FILE]
+                                           old Mac: check each planned folder on the new Mac and
+                                           write a page of copied / left behind / not decided
+                                           (default ~/.config/mac-mover/plan.json -> ~/mac-mover-dumps/move-report.html)
   mover launchd-snapshot [--out FILE]      old Mac: record ~/Library/LaunchAgents and which run
                                            (default ~/mac-mover-dumps/launchd-state.json)
   mover launchd-restore [--from FILE] [--apply]
@@ -998,6 +1153,27 @@ export async function main(argv) {
           console.log(`${e.time.replace('T', ' ').slice(0, 19)}  ${e.from}  ${what}`);
         } catch { /* skip a torn line */ }
       }
+      return 0;
+    }
+    case 'report': {
+      // Old Mac, after the copy (or any time during it): every planned folder checked against the
+      // new Mac, what was left behind and why, and what in the home folder nobody decided on.
+      const relay = takeOpt(args, '--relay');
+      const planFile = takeOpt(args, '--plan') || join(CONFIG_DIR, 'plan.json');
+      const out = takeOpt(args, '--out') || join(homedir(), 'mac-mover-dumps', 'move-report.html');
+      const home = resolve(takeOpt(args, '--home') || homedir());
+      if (!existsSync(planFile)) throw new Error(`no plan at ${planFile}: /mover-send writes it at its planning step`);
+      const r = await buildReport(JSON.parse(readFileSync(planFile, 'utf8')), { addr: relay, home });
+      mkdirSync(resolve(out, '..'), { recursive: true });
+      writeFileSync(out, reportHtml(r));
+      for (const c of r.copied) {
+        const left = c.left.error ? c.left.error : c.left.files ? `${c.left.files} files, ${human(c.left.bytes)} missing` : 'identical';
+        console.log(`copied     ${c.status.padEnd(11)} ${c.name}  (${c.local.files} files, ${human(c.local.bytes)}; ${left})`);
+      }
+      for (const s of r.skipped) console.log(`skipped    ${human(s.bytes).padEnd(11)} ${s.path}  ${s.reason}`);
+      for (const o of r.open) console.log(`undecided  ${human(o.bytes).padEnd(11)} ${o.path}`);
+      for (const x of r.redo) console.log(`redo       ${x}`);
+      log(`${r.copied.filter((c) => c.status === 'done').length} of ${r.copied.length} folders complete, ${r.open.length} not decided; report: ${out}`);
       return 0;
     }
     default:
