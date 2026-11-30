@@ -11,7 +11,7 @@ Macs dial out to (managed Macs accept no inbound connections). Start with `READM
 | `client/agent.md` | Runbook Claude follows on a fresh Mac, served by the relay at `/agent.md` | No sudo, no Homebrew; `{{RELAY}}` / `{{RELAY_HTTP}}` are filled in by the relay |
 | `relay/src/main/java/dev/macmover/relay/` | Relay core | Plain Java 11, no Android imports: it is compiled into the app and run on desktop in tests |
 | `android/` | Android app | Framework classes only, no AndroidX; bundles `client/` as assets |
-| `.claude/skills/` | `/mover-send`, `/mover-receive` | User-invoked only (`disable-model-invocation: true`) |
+| `.claude/skills/` | `/mover-send`, `/mover-receive`, `/mover-phone` | send and receive are user-invoked only (`disable-model-invocation: true`); `mover-phone` Claude may also pick up when asked to copy a file to or from the phone |
 
 ## Rules that are easy to break
 

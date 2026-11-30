@@ -181,10 +181,12 @@ node scripts/direct-probe.mjs --me 7302 --peer <other Mac>:7301    # Mac B, with
 ## As Claude Code commands
 
 Project skills in `.claude/skills/`, available when Claude Code runs in this repo. You type
-them; Claude never runs them on its own.
+the two move commands; Claude never starts a move on its own.
 
 - `/mover-send <phone-ip>` on the old Mac: pairs, measures and proposes what to copy
   (skipping caches, old toolchains and cloud-synced folders, asking about each secret), sends
   each item with resume, then verifies with a dry run.
 - `/mover-receive <phone-ip>` on a Mac that has this repo. A fresh Mac uses the prompt the
   phone app copies instead; it needs nothing installed.
+- `/mover-phone put|ls|get` copies files between this Mac and the phone's Download/Mac Mover
+  folder. Claude also uses it when you ask in plain words ("put report.pdf on my phone").
