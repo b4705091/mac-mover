@@ -29,9 +29,10 @@ import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Rendezvous relay for mover. Both Macs dial out to it; it pairs a sender with a
- * waiting receiver and splices their sockets. It never sees plaintext: the Macs
- * encrypt end to end. Its only security job is the allowlist: a connection that
- * cannot sign a fresh challenge with an approved key gets nothing.
+ * waiting receiver and splices their sockets. A Mac-to-Mac transfer is never plaintext
+ * here: the Macs encrypt end to end. Its security job is the allowlist: a connection that
+ * cannot sign a fresh challenge with an approved key gets nothing. With PhoneFiles set, a
+ * paired Mac can also put and get files on the phone itself, encrypted to the phone's key.
  *
  * Line protocol (first line from the client):
  *   GET /...                          plain HTTP: serves mover.mjs and a help page
@@ -39,6 +40,9 @@ import java.util.concurrent.atomic.AtomicLong;
  *   MOVER2 AUTH <send|recv> <pubB64> [peerFingerprint]
  *     <- CHAL <b64>   -> SIG <b64>   <- WAIT (optional)   <- OK <peerNameB64> <peerPubB64>
  *     then raw bytes both ways until either side closes.
+ *   MOVER2 PHONEKEY                   <- KEY <nameB64> <phonePubB64>  (for the Mac to pin)
+ *   MOVER2 FILES <pubB64>
+ *     <- CHAL <b64>   -> SIG <b64>   <- OK <nameB64> <phonePubB64>   then PhoneFiles' channel
  */
 public final class Relay {
 
@@ -97,6 +101,7 @@ public final class Relay {
   private final Map<String, Waiting> receivers = new LinkedHashMap<>();
   private final AtomicLong totalBytes = new AtomicLong();
   private volatile ServerSocket server;
+  private volatile PhoneFiles phoneFiles;
   private volatile long rateLimit; // relayed bytes per second, all transfers together; 0 = none
   private long bucketTime = System.nanoTime();
   private double bucket;
@@ -131,6 +136,9 @@ public final class Relay {
       catch (InterruptedException e) { Thread.currentThread().interrupt(); }
     }
   }
+
+  /** Lets paired Macs reach files on the phone itself. */
+  public void setPhoneFiles(PhoneFiles phoneFiles) { this.phoneFiles = phoneFiles; }
 
   public int boundPort() { ServerSocket s = server; return s == null ? -1 : s.getLocalPort(); }
 
@@ -189,6 +197,8 @@ public final class Relay {
       String[] p = first.split(" ");
       if (p.length >= 4 && p[0].equals("MOVER2") && p[1].equals("PAIR")) { pair(p, out, peer); c.close(); return; }
       if (p.length >= 4 && p[0].equals("MOVER2") && p[1].equals("AUTH")) { auth(p, c, in, out, peer); return; }
+      if (p.length == 2 && p[0].equals("MOVER2") && p[1].equals("PHONEKEY")) { phoneKey(out); c.close(); return; }
+      if (p.length == 3 && p[0].equals("MOVER2") && p[1].equals("FILES")) { files(p[2], c, in, out, peer); return; }
       writeLine(out, "ERR bad-request");
       c.close();
     } catch (IOException e) {
@@ -249,6 +259,39 @@ public final class Relay {
     }
     if (role.equals("recv")) waitAsReceiver(c, in, out, device, slot);
     else connectSender(c, in, out, device, wanted, total, label, zip);
+  }
+
+  private void phoneKey(OutputStream out) throws IOException {
+    PhoneFiles pf = phoneFiles;
+    if (pf == null) { writeLine(out, "ERR no-phone-files"); return; }
+    writeLine(out, "KEY " + Base64.getEncoder().encodeToString(name.getBytes(StandardCharsets.UTF_8))
+        + " " + Base64.getEncoder().encodeToString(pf.publicKey()));
+  }
+
+  private void files(String pubB64, Socket c, InputStream in, OutputStream out, String peer) throws IOException {
+    PhoneFiles pf = phoneFiles;
+    if (pf == null) { writeLine(out, "ERR no-phone-files"); c.close(); return; }
+    byte[] challenge = new byte[32];
+    random.nextBytes(challenge);
+    writeLine(out, "CHAL " + Base64.getEncoder().encodeToString(challenge));
+    String sigLine = readLine(in);
+    Device device = allowlist.find(pubB64);
+    if (device == null || !sigLine.startsWith("SIG ") || !verify(pubB64, challenge, sigLine.substring(4))) {
+      writeLine(out, "ERR not-paired");
+      listener.log("refused phone files to an unpaired Mac from " + peer);
+      c.close();
+      return;
+    }
+    writeLine(out, "OK " + Base64.getEncoder().encodeToString(name.getBytes(StandardCharsets.UTF_8))
+        + " " + Base64.getEncoder().encodeToString(pf.publicKey()));
+    c.setSoTimeout(10 * 60_000); // a slow Wi-Fi may pause; a Mac that vanished frees the thread
+    try {
+      pf.serve(device, in, out);
+    } catch (java.security.GeneralSecurityException | IOException e) {
+      listener.log(device.name + ": phone files: " + e.getMessage());
+    } finally {
+      closeQuietly(c);
+    }
   }
 
   private void waitAsReceiver(Socket c, InputStream in, OutputStream out, Device device, String slot)

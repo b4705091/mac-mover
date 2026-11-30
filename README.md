@@ -23,7 +23,8 @@ old Mac ──out──▶  phone relay  ◀──out── new Mac
   relay drops it. Someone else on the hotspot gets nothing.
 - **End to end.** After the relay pairs a sender with a receiver, the two Macs
   sign ephemeral ECDH keys with their paired keys and encrypt every frame with
-  AES-256-GCM. The phone only ever carries ciphertext and stores nothing.
+  AES-256-GCM. For a Mac-to-Mac copy the phone only carries ciphertext and stores
+  nothing. (Files you copy to the phone itself are the exception: see below.)
   It does hand each Mac the other's public key, so a tampered relay app could
   swap keys; each Mac prints the other's check number on connect (`connected to
   "old-mac" (check 123 456)`), which you can compare with `mover id` on that Mac.
@@ -33,6 +34,14 @@ old Mac ──out──▶  phone relay  ◀──out── new Mac
   `--allow-delete`. The destination is checked as a path, so a symlink already
   inside the root that points elsewhere is still followed; the sender is one of
   your own paired Macs, so this guards against mistakes, not against an attacker.
+- **Files on the phone itself.** The app also has its own P-256 key (shown in
+  the app as "This phone: check …"). `mover pair` pins it on the Mac the first
+  time and prints its check number; compare the two. A paired Mac can then put
+  files into the phone's **Download/Mac Mover** folder and get them back, over
+  the same signed ECDH + AES-256-GCM channel, ending on the phone. Only names
+  the phone lists can be fetched; nothing outside that folder. A phone that
+  later answers with a different key (reinstalled app, new phone, impostor) is
+  refused until you run `mover phone forget` and pair again.
 
 ## Use it
 
@@ -82,6 +91,22 @@ What moves: files, folders, symlinks, hard links (`-H`), permissions, modified d
 `--keep-created` created dates. What does not: extended attributes and Finder tags (unless
 `--tar-meta`), ACLs, anything outside the receiver's home, Keychain items, app logins.
 
+## Files to and from the phone
+
+On Android 10 or later, with the relay on and the Mac paired:
+
+```bash
+node mover.mjs phone put --relay <phone-ip> ~/report.pdf ~/notes.txt   # into Download/Mac Mover
+node mover.mjs phone ls  --relay <phone-ip>                            # what is there
+node mover.mjs phone get --relay <phone-ip> report.pdf                 # into ~/Downloads (--to DIR)
+```
+
+To offer a phone file to your Macs, share it from any app to **Mac Mover**: the app copies
+it into Download/Mac Mover, and `phone ls` shows it. Android shows the app only files it
+wrote, so a file dropped into that folder with a file manager does not appear; share it
+instead. A name that is taken gets " (1)" added, on both sides; nothing is overwritten.
+Single files only: zip a folder first.
+
 ## Develop
 
 | Part | Where | Notes |
@@ -91,7 +116,7 @@ What moves: files, folders, symlinks, hard links (`-H`), permissions, modified d
 | Android app | `android/` | Jetpack Compose, Material 3 with the wallpaper's colours; serves `client/mover.mjs` from its assets |
 
 ```bash
-scripts/test-e2e.sh                       # relay + two Mac identities + real rsync, on this Mac
+scripts/test-e2e.sh                       # relay + two Mac identities + real rsync, phone files against the desktop relay, on this Mac
 scripts/test-mysql.sh                     # MySQL 8.0 -> 8.4 LTS dump and account load, in Docker
 scripts/direct-probe.mjs                  # can two firewalled Macs connect? both dial at once, none listens
 cd android && ./gradlew assembleRelease   # 1 MB APK in app/build/outputs/apk/release/ (R8)

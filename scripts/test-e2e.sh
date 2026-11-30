@@ -7,8 +7,8 @@ WORK=$(mktemp -d "${TMPDIR:-/tmp}/mover-e2e.XXXXXX")
 PORT=${MOVER_TEST_PORT:-17177}
 RELAY=127.0.0.1:$PORT
 PASS=0; FAIL=0
-RELAY_PID=""
-cleanup() { [ -n "$RELAY_PID" ] && kill "$RELAY_PID" 2>/dev/null; rm -rf "${WORK:?}"; }
+RELAY_PID=""; PHONE_PID=""; PROXY_PID=""
+cleanup() { for p in $RELAY_PID $PHONE_PID $PROXY_PID; do kill "$p" 2>/dev/null; done; rm -rf "${WORK:?}"; }
 trap cleanup EXIT
 ok() { PASS=$((PASS+1)); echo "ok   - $1"; }
 bad() { FAIL=$((FAIL+1)); echo "FAIL - $1"; }
@@ -301,6 +301,66 @@ grep -q '<b>1 / 3</b>folders complete' "$WORK/report.html" && grep -q 'forgot' "
   && ok "report page written, self-contained" || bad "report page"
 OUT=$($A $MOVER report --plan "$WORK/plan.json" --home "$H" --out "$WORK/report2.html" 2>&1)
 [ "$(echo "$OUT" | grep -c '^copied     unchecked')" = 3 ] && ok "report without a relay marks folders unchecked" || { bad "report offline"; echo "$OUT"; }
+
+# Files on the phone itself: the desktop relay stands in for the phone, its folder for Downloads
+OUT=$($A $MOVER pair --relay "$RELAY" 2>&1)
+echo "$OUT" | grep -q 'no files feature yet' && ok "pair against an app without phone files says to update it" || { bad "pair, old app"; echo "$OUT"; }
+OUT=$($A $MOVER phone ls --relay "$RELAY" 2>&1)
+echo "$OUT" | grep -q 'not pinned the phone' && ok "phone ls before a phone key is pinned says to pair" || { bad "phone ls unpinned"; echo "$OUT"; }
+PPORT=$((PORT+2)); PR=127.0.0.1:$PPORT; PF="$WORK/phone-files"
+start_phone() {
+  java -cp "$WORK/classes" dev.macmover.relay.DesktopMain --port "$PPORT" --approve auto --allowlist "$WORK/phone-allow.txt" \
+    --phone-files "$PF" --phone-key "$WORK/phone-key.bin" >> "$WORK/phone.log" 2>&1 &
+  PHONE_PID=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q "listening on port $PPORT" "$WORK/phone.log" 2>/dev/null && return 0; sleep 0.5; done; return 1
+}
+: > "$WORK/phone.log"; start_phone
+OUT=$($A $MOVER pair --relay "$PR" 2>&1)
+PHONE_CHECK=$(echo "$OUT" | sed -n 's/.*pinned ".*", check \([0-9 ]*\):.*/\1/p')
+[ -n "$PHONE_CHECK" ] && [ -f "$WORK/a/phone.json" ] && ok "pair pins the phone's key and prints its check number ($PHONE_CHECK)" || { bad "pair pins phone key"; echo "$OUT"; }
+mkdir -p "$WORK/pm" "$WORK/pgot"
+head -c 300000 /dev/urandom > "$WORK/pm/big.bin"; echo hi > "$WORK/pm/a.txt"; : > "$WORK/pm/empty.txt"
+OUT=$($A $MOVER phone put --relay "$PR" "$WORK/pm/big.bin" "$WORK/pm/a.txt" "$WORK/pm/empty.txt" "$WORK/pm/a.txt" 2>&1)
+cmp -s "$WORK/pm/big.bin" "$PF/big.bin" && [ -f "$PF/empty.txt" ] && [ -f "$PF/a (1).txt" ] && echo "$OUT" | grep -q 'as "a (1).txt"' \
+  && ok "phone put: multi-frame, empty and duplicate-named files stored intact" || { bad "phone put"; echo "$OUT"; ls -A "$PF"; }
+OUT=$($A $MOVER phone ls --relay "$PR" 2>&1)
+[ "$(echo "$OUT" | awk '{print $NF}' | tr '\n' ' ')" = "(1).txt a.txt big.bin empty.txt " ] && ok "phone ls lists the four files" || { bad "phone ls"; echo "$OUT"; }
+echo old > "$WORK/pgot/big.bin"
+OUT=$($A $MOVER phone get --relay "$PR" --to "$WORK/pgot" big.bin empty.txt 2>&1)
+cmp -s "$WORK/pm/big.bin" "$WORK/pgot/big (1).bin" && [ "$(cat "$WORK/pgot/big.bin")" = old ] && [ -f "$WORK/pgot/empty.txt" ] \
+  && ok "phone get copies intact and never overwrites a file on the Mac" || { bad "phone get"; echo "$OUT"; ls -A "$WORK/pgot"; }
+OUT=$($A $MOVER phone get --relay "$PR" --to "$WORK/pgot" ../phone-key.bin 2>&1); RC=$?
+[ $RC -ne 0 ] && echo "$OUT" | grep -q 'no file named phone-key.bin' && [ ! -e "$WORK/pgot/phone-key.bin" ] \
+  && ok "phone get refuses a name outside the phone's folder" || { bad "phone get traversal"; echo "$OUT"; }
+OUT=$($C $MOVER phone ls --relay "$PR" 2>&1)
+cp "$WORK/a/phone.json" "$WORK/c/phone.json"
+OUT=$($C $MOVER phone ls --relay "$PR" 2>&1)
+echo "$OUT" | grep -q 'not approved on the phone' && ok "an unpaired Mac with the phone's key still gets nothing" || { bad "unpaired phone ls"; echo "$OUT"; }
+# A tampering middleman: flip one byte inside the first file frame, Mac -> phone
+TPORT=$((PORT+3))
+node -e '
+  const net = require("net"); const [lp, tp] = process.argv.slice(1).map(Number);
+  net.createServer((c) => { const u = net.connect(tp, "127.0.0.1"); let n = 0;
+    c.on("data", (d) => { if (n <= 6000 && n + d.length > 6000) { d = Buffer.from(d); d[6000 - n] ^= 1; } n += d.length; u.write(d); });
+    u.pipe(c); c.on("error", () => u.destroy()); u.on("error", () => c.destroy()); c.on("close", () => u.destroy()); }).listen(lp);
+' "$TPORT" "$PPORT" &
+PROXY_PID=$!
+sleep 0.5
+head -c 200000 /dev/urandom > "$WORK/pm/tampered.bin"
+OUT=$(limit 30 $A $MOVER phone put --relay "127.0.0.1:$TPORT" "$WORK/pm/tampered.bin" 2>&1); RC=$?
+sleep 0.5
+[ $RC -ne 0 ] && [ ! -e "$PF/tampered.bin" ] && [ -z "$(ls -A "$PF" | grep '^\.partial')" ] && grep -q 'failed authentication' "$WORK/phone.log" \
+  && ok "a tampered frame is refused and the half-written file is dropped" || { bad "tampered put"; echo "$OUT"; ls -A "$PF"; tail -3 "$WORK/phone.log"; }
+kill $PROXY_PID 2>/dev/null; PROXY_PID=""
+# The phone comes back with another key (reinstalled app, or an impostor): refused until the user re-pins
+kill $PHONE_PID; wait $PHONE_PID 2>/dev/null; rm -f -- "${WORK:?}/phone-key.bin"; : > "$WORK/phone.log"; start_phone
+OUT=$($A $MOVER phone ls --relay "$PR" 2>&1); RC=$?
+[ $RC -ne 0 ] && echo "$OUT" | grep -q 'did not pin' && ok "a phone with a changed key is refused" || { bad "changed key, ls"; echo "$OUT"; cat "$WORK/phone.log"; }
+OUT=$($A $MOVER pair --relay "$PR" 2>&1); RC=$?
+[ $RC -ne 0 ] && echo "$OUT" | grep -q 'mover phone forget' && ok "pair refuses to re-pin silently and names the fix" || { bad "changed key, pair"; echo "$OUT"; }
+$A $MOVER phone forget 2>/dev/null; OUT=$($A $MOVER pair --relay "$PR" 2>&1 && $A $MOVER phone ls --relay "$PR" 2>&1)
+echo "$OUT" | grep -q 'big.bin' && ok "after phone forget and pair, the new key works" || { bad "re-pin"; echo "$OUT"; }
+kill $PHONE_PID 2>/dev/null; PHONE_PID=""
 
 echo "---"
 echo "$PASS passed, $FAIL failed"

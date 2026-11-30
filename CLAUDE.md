@@ -18,7 +18,9 @@ Macs dial out to (managed Macs accept no inbound connections). Start with `READM
 - The repo is shared: no user's paths, folder lists, app names, agent labels, hostnames or
   decisions go into it, in files or commit messages. Per-user state lives under
   `~/.config/mac-mover/` (identity, plan, journal) and `~/mac-mover-dumps/`; examples stay generic.
-- The relay never sees file contents: anything new crossing it goes inside the encrypted channel.
+- The relay never sees a Mac-to-Mac file: anything new crossing it goes inside the encrypted channel.
+  Phone files (`mover phone`, `PhoneFiles.java`) end on the phone by design, encrypted to the phone's
+  own key that each Mac pins at pair time; a changed phone key is refused, never re-pinned silently.
   The only plain facts it gets are the sender's progress hints (total bytes, destination label,
   compression flag). Its only security job is the allowlist (signed challenge against an approved key).
 - The receiver runs only `rsync --server` into its root: never `--sender`, `--delete` only with
@@ -31,7 +33,7 @@ Macs dial out to (managed Macs accept no inbound connections). Start with `READM
 ## Test
 
 ```bash
-scripts/test-e2e.sh          # relay + two Mac identities + real rsync on this Mac (~1 min)
+scripts/test-e2e.sh          # relay + two Mac identities + real rsync, phone files against the desktop relay on this Mac (~1 min)
 scripts/test-mysql.sh        # MySQL 8.0 -> 8.4 LTS dump and account load, in Docker
 scripts/direct-probe.mjs     # two Macs dial each other at once (simultaneous open), no listener
 scripts/rehearse-runbook.sh  # runs agent.md's commands on a throwaway HOME (downloads Node)

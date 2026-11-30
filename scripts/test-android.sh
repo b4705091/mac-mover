@@ -1,7 +1,7 @@
 #!/bin/bash
 # Tests the APK on a running emulator or a USB device: start the relay from the UI, approve two
-# Macs on the device's own dialog, transfer through it, then again with the screen off and Doze
-# forced on. The Macs reach the device through `adb forward`, so this proves the app, not the
+# Macs on the device's own dialog, transfer through it, copy files to and from the phone itself,
+# then transfer again with the screen off and Doze forced on. The Macs reach the device through `adb forward`, so this proves the app, not the
 # network path between real Macs and a phone.
 # Usage: scripts/test-android.sh [path/to.apk]     (needs adb on PATH or ANDROID_HOME set)
 set -u
@@ -99,6 +99,35 @@ transfer() {
   fi
 }
 transfer 200 screen-on
+
+# Files on the phone itself: pin its key, put, list, get, and share a file back to the Macs
+PD="/sdcard/Download/Mac Mover"
+NAME="phone-test-$$.bin"
+OUT=$(limit 30 $A $MOVER pair --relay "$RELAY" 2>&1)
+PCHECK=$(echo "$OUT" | sed -nE 's/.*(pinned|phone key unchanged:) ".*", check ([0-9 ]+):.*/\2/p')
+[ -n "$PCHECK" ] && ok "pair has pinned the phone's key (check $PCHECK)" || { bad "pair pins the phone key"; echo "$OUT"; }
+"$ADB" shell input swipe 500 1800 500 300 300; sleep 1
+[ -n "$PCHECK" ] && dump | grep -q "This phone: check $PCHECK" && ok "the app shows the same check number for itself" || { bad "app shows the phone's check number"; shot no-phone-check; }
+mkdir -p "$WORK/pf" "$WORK/pgot"
+head -c 5000000 /dev/urandom > "$WORK/pf/$NAME"
+SUM=$(md5 -q "$WORK/pf/$NAME")
+OUT=$(limit 120 $A $MOVER phone put --relay "$RELAY" "$WORK/pf/$NAME" 2>&1)
+[ "$("$ADB" shell "md5sum '$PD/$NAME'" 2>/dev/null | cut -d' ' -f1)" = "$SUM" ] && ok "phone put: 5 MB lands in Download/Mac Mover intact" || { bad "phone put"; echo "$OUT"; }
+OUT=$(limit 30 $A $MOVER phone ls --relay "$RELAY" 2>&1)
+echo "$OUT" | grep -q "$NAME" && ok "phone ls lists it" || { bad "phone ls"; echo "$OUT"; }
+OUT=$(limit 120 $A $MOVER phone get --relay "$RELAY" --to "$WORK/pgot" "$NAME" 2>&1)
+[ "$(md5 -q "$WORK/pgot/$NAME" 2>/dev/null)" = "$SUM" ] && ok "phone get: the Mac gets it back intact" || { bad "phone get"; echo "$OUT"; }
+# Share it to Mac Mover, as the share sheet would: the app copies it in under a new name
+ID=$("$ADB" shell "content query --uri content://media/external/downloads --projection _id --where \"_display_name='$NAME'\"" | sed -n 's/.*_id=\([0-9]*\).*/\1/p' | head -1)
+"$ADB" shell am start -a android.intent.action.SEND -t application/octet-stream --eu android.intent.extra.STREAM \
+  "content://media/external/downloads/$ID" -n dev.macmover.app/.ShareActivity >/dev/null 2>&1
+SHARED="${NAME%.bin} (1).bin"
+for _ in 1 2 3 4 5 6 7 8 9 10; do "$ADB" shell "ls '$PD/$SHARED'" >/dev/null 2>&1 && break; sleep 1; done
+OUT=$(limit 120 $A $MOVER phone get --relay "$RELAY" --to "$WORK/pgot" "$SHARED" 2>&1)
+[ -n "$ID" ] && [ "$(md5 -q "$WORK/pgot/$SHARED" 2>/dev/null)" = "$SUM" ] && ok "a file shared to Mac Mover reaches the Mac intact" || { bad "share to Mac Mover"; echo "$OUT"; }
+OUT=$(limit 30 $C $MOVER phone ls --relay "$RELAY" 2>&1)
+echo "$OUT" | grep -q 'not pinned' && ok "an unpaired Mac gets no phone files" || { bad "unpaired phone files"; echo "$OUT"; }
+"$ADB" shell "rm -f '$PD/$NAME' '$PD/$SHARED'" >/dev/null 2>&1
 
 # Screen off, Doze forced: the foreground service with its wake and Wi-Fi locks must keep relaying
 "$ADB" shell input keyevent KEYCODE_SLEEP

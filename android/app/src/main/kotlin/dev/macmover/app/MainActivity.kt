@@ -137,6 +137,11 @@ private fun MoverScreen(state: RelayState) {
   val transfers = remember(tick) { state.relay?.let { state.progress.snapshot(it.activeTransfers()) } ?: emptyList() }
   val devices = remember(tick) { state.allowlist.all() }
   val pending = remember(tick) { state.pending() }
+  // MediaStore is cheap to ask, but not every second.
+  val phoneFiles = remember(tick / 3) {
+    if (DownloadsStore.supported()) runCatching { DownloadsStore(context).list() }.getOrNull() else null
+  }
+  val phoneCheck = remember { state.phoneCheck() }
 
   // A Surface, not a Box with a background: it also sets the content colour, so text with no colour of its
   // own (the title) is light in dark mode instead of the default black.
@@ -157,7 +162,8 @@ private fun MoverScreen(state: RelayState) {
       if (running) TransferCard(transfers)
       if (running) KeepAliveCard(tick)
       if (running) SetupCard(addrs)
-      MacsCard(devices) {
+      if (phoneFiles != null) PhoneFilesCard(phoneFiles)
+      MacsCard(devices, phoneCheck) {
         try { state.allowlist.remove(it.fingerprint()) } catch (e: Exception) { Toast.makeText(context, e.message, Toast.LENGTH_SHORT).show() }
         state.changed()
       }
@@ -391,10 +397,43 @@ private fun Code(text: String) {
 }
 
 @Composable
-private fun MacsCard(devices: List<Relay.Device>, onRemove: (Relay.Device) -> Unit) {
+private fun PhoneFilesCard(files: List<dev.macmover.relay.PhoneFiles.Entry>) {
+  SectionCard {
+    CardTitle("Phone files", if (files.isNotEmpty()) files.size.toString() else null)
+    Text(
+      "Download/Mac Mover. A paired Mac puts and gets files here with \"mover phone\"; to offer a file to your Macs, share it to Mac Mover.",
+      style = MaterialTheme.typography.bodyMedium,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    files.sortedByDescending { it.modified }.take(8).forEach { f ->
+      Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(f.name, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f), maxLines = 1)
+        Spacer(Modifier.width(12.dp))
+        Text(sizeText(f.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+      }
+    }
+    if (files.size > 8) Text("and ${files.size - 8} more", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+  }
+}
+
+private fun sizeText(n: Long): String = when {
+  n >= 1_000_000_000 -> "%.1f GB".format(n / 1e9)
+  n >= 1_000_000 -> "%.1f MB".format(n / 1e6)
+  n >= 1_000 -> "%.0f KB".format(n / 1e3)
+  else -> "$n B"
+}
+
+@Composable
+private fun MacsCard(devices: List<Relay.Device>, phoneCheck: String, onRemove: (Relay.Device) -> Unit) {
   var removing by remember { mutableStateOf<Relay.Device?>(null) }
   SectionCard {
     CardTitle("Paired Macs", if (devices.isNotEmpty()) devices.size.toString() else null)
+    Text(
+      "This phone: check $phoneCheck. \"mover pair\" prints it on the Mac; they should match.",
+      style = MaterialTheme.typography.bodySmall,
+      fontFamily = FontFamily.Monospace,
+      color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
     if (devices.isEmpty()) {
       Text("None yet. A Mac asks with \"mover pair\" and you approve it here.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
     }

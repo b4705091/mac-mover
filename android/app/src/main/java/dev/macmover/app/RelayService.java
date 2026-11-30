@@ -85,6 +85,13 @@ public final class RelayService extends Service {
       }
     };
     relay = new Relay(PORT, Build.MODEL, state.allowlist, approver, files, listener);
+    if (DownloadsStore.supported()) {
+      try {
+        relay.setPhoneFiles(new dev.macmover.relay.PhoneFiles(state.phoneIdentity(), new DownloadsStore(this), listener));
+      } catch (IOException | java.security.GeneralSecurityException e) {
+        state.log("phone files off: " + e.getMessage());
+      }
+    }
     try {
       relay.start();
       state.relay = relay;

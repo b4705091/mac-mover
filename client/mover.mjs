@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // mover: copy files between two Macs through a relay both of them dial out to.
 // The relay (the Android app) only splices TCP streams; the two Macs authenticate
-// each other and encrypt end to end, so the relay sees ciphertext only.
+// each other and encrypt end to end, so the relay sees ciphertext only. `mover phone`
+// is the exception by design: those files end on the phone, encrypted to its pinned key.
 // No dependencies: Node >= 20 and the system /usr/bin/rsync.
 import {
   createCipheriv, createDecipheriv, createHash, createPrivateKey, createPublicKey,
@@ -10,8 +11,8 @@ import {
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import {
-  appendFileSync, chmodSync, existsSync, lstatSync, lutimesSync, mkdirSync, readdirSync, readFileSync, realpathSync,
-  statSync, utimesSync, writeFileSync,
+  appendFileSync, chmodSync, closeSync, existsSync, lstatSync, lutimesSync, mkdirSync, openSync, readdirSync, readFileSync,
+  readSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync, writeSync,
 } from 'node:fs';
 import { connect } from 'node:net';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
@@ -884,6 +885,119 @@ export function launchdRestore(state, { apply = false } = {}) {
   return lines;
 }
 
+// ---------- files on the phone itself ----------
+
+const phonePinFile = () => join(CONFIG_DIR, 'phone.json');
+
+/** Asks the phone for its key and pins it the first time; a changed key is refused, never re-pinned silently. */
+export async function learnPhoneKey(addr) {
+  const { sock, rd } = await openRelay(addr);
+  sock.write('MOVER2 PHONEKEY\n');
+  const line = await rd.line().catch(() => '');
+  sock.destroy();
+  if (!line.startsWith('KEY ')) return { old: true };
+  const [, nameB64, pubB64] = line.split(' ');
+  const pub = unb64(pubB64);
+  const found = { name: unb64(nameB64).toString('utf8'), pub: pubB64, check: checkNumber(pub) };
+  const pinned = existsSync(phonePinFile()) ? JSON.parse(readFileSync(phonePinFile(), 'utf8')) : null;
+  if (pinned && pinned.pub !== pubB64) {
+    throw new Error(`this phone's key (check ${found.check}) is not the one this Mac pinned (check ${pinned.check}). `
+      + 'If you reinstalled the app or changed phones, run: mover phone forget, then mover pair again');
+  }
+  if (!pinned) {
+    mkdirSync(CONFIG_DIR, { recursive: true, mode: 0o700 });
+    writeFileSync(phonePinFile(), `${JSON.stringify(found, null, 2)}\n`, { mode: 0o600 });
+  }
+  return { ...found, isNew: !pinned };
+}
+
+/** A channel to the phone itself: the relay's challenge, then the end-to-end handshake with its pinned key. */
+async function phoneChannel(addr, id) {
+  if (!existsSync(phonePinFile())) throw new Error(`this Mac has not pinned the phone's key yet; run: mover pair --relay ${addr}`);
+  const pinned = JSON.parse(readFileSync(phonePinFile(), 'utf8'));
+  const { sock, rd } = await openRelay(addr);
+  sock.write(`MOVER2 FILES ${b64(id.pub)}\n`);
+  let line = await rd.line().catch(() => 'ERR closed');
+  if (/^ERR (no-phone-files|bad-request)/.test(line)) { sock.destroy(); throw new Error('the phone app is too old for phone files; update it'); }
+  if (!line.startsWith('CHAL ')) { sock.destroy(); throw relayError(line); }
+  sock.write(`SIG ${b64(sign('sha256', Buffer.concat([Buffer.from('mover2-relay|'), unb64(line.slice(5))]), id.privateKey))}\n`);
+  line = await rd.line();
+  if (!line.startsWith('OK ')) { sock.destroy(); throw relayError(line); }
+  const [, nameB64, pubB64] = line.split(' ');
+  if (pubB64 !== pinned.pub) {
+    sock.destroy();
+    throw new Error(`the phone answered with a key this Mac did not pin (check ${checkNumber(unb64(pubB64))}, pinned ${pinned.check}); stopping`);
+  }
+  const ch = await Channel.establish(sock, rd, id, { name: unb64(nameB64).toString('utf8'), pub: unb64(pubB64) }, 'send');
+  return { ch, sock };
+}
+
+/** Reads the phone's reply: DATA to onData, STDERR to the log; resolves with its exit status. */
+async function phoneReply(ch, sock, onData = () => {}) {
+  for (;;) {
+    const { type, payload } = await ch.recv();
+    if (type === F.DATA) await onData(payload);
+    else if (type === F.EOF) await onData(null);
+    else if (type === F.STDERR) process.stderr.write(payload);
+    else if (type === F.EXIT) { sock.end(); return payload.readUInt32BE(0); }
+    else throw new Error(`protocol: unexpected frame ${type}`);
+  }
+}
+
+export async function phoneList(addr, id) {
+  const { ch, sock } = await phoneChannel(addr, id);
+  await ch.send(F.CMD, Buffer.from('ls'));
+  let text = '';
+  const code = await phoneReply(ch, sock, (d) => { if (d) text += d.toString('utf8'); });
+  const files = text.split('\n').filter(Boolean).map((l) => {
+    const [n, size, modified] = l.split(' ');
+    return { name: unb64(n).toString('utf8'), size: Number(size), modified: Number(modified) };
+  });
+  return { code, files };
+}
+
+export async function phonePut(addr, id, file) {
+  const st = statSync(file);
+  if (!st.isFile()) throw new Error(`${file} is not a file (zip a folder first)`);
+  const { ch, sock } = await phoneChannel(addr, id);
+  const t0 = Date.now();
+  await ch.send(F.CMD, Buffer.from(`put\n${b64(Buffer.from(basename(file)))}\n${st.size}`));
+  const fd = openSync(file, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(MAX_PAYLOAD);
+    for (let n; (n = readSync(fd, buf, 0, MAX_PAYLOAD, null)) > 0;) await ch.send(F.DATA, Buffer.from(buf.subarray(0, n)));
+  } finally { closeSync(fd); }
+  await ch.send(F.EOF);
+  let stored = null;
+  const code = await phoneReply(ch, sock, (d) => {
+    const m = d && /^stored (\S+) (\d+)/.exec(d.toString('utf8'));
+    if (m) stored = unb64(m[1]).toString('utf8');
+  });
+  return { code, stored, bytes: st.size, seconds: (Date.now() - t0) / 1000 };
+}
+
+/** Saves a phone file into dir under a free name ("a (1).txt" when "a.txt" exists); never overwrites. */
+export async function phoneGet(addr, id, name, dir) {
+  mkdirSync(dir, { recursive: true });
+  const part = join(dir, `.${basename(name)}.mover-part`);
+  const { ch, sock } = await phoneChannel(addr, id);
+  const t0 = Date.now();
+  await ch.send(F.CMD, Buffer.from(`get\n${b64(Buffer.from(name))}`));
+  const fd = openSync(part, 'w', 0o644);
+  let bytes = 0; let ended = false; let code;
+  try {
+    code = await phoneReply(ch, sock, (d) => { if (d === null) ended = true; else { writeSync(fd, d); bytes += d.length; } });
+  } finally { closeSync(fd); }
+  if (code !== 0 || !ended) { rmSync(part, { force: true }); return { code: code || 1, bytes }; }
+  const dot = basename(name).lastIndexOf('.');
+  const stem = dot > 0 ? basename(name).slice(0, dot) : basename(name);
+  const ext = dot > 0 ? basename(name).slice(dot) : '';
+  let target = join(dir, basename(name));
+  for (let i = 1; existsSync(target); i++) target = join(dir, `${stem} (${i})${ext}`);
+  renameSync(part, target);
+  return { code: 0, bytes, target, seconds: (Date.now() - t0) / 1000 };
+}
+
 // ---------- move report ----------
 
 /** "@build" in a plan's exclude list stands for these: build output rebuilt on the new Mac. */
@@ -1055,6 +1169,10 @@ const USAGE = `mover: copy files between two Macs through the phone relay.
       --keep-created  afterwards, set each file's created date on the receiver to the original
       --no-progress   skip the dry-run scan and the progress line
   mover note --relay PHONE_IP TEXT         leave a message in the receiving Mac's log ("move complete")
+  mover phone ls|put|get --relay PHONE_IP  files on the phone itself (its Download/Mac Mover folder):
+                                           put FILE..., get NAME... [--to DIR] (default ~/Downloads);
+                                           end to end encrypted to the phone key pinned at pair
+  mover phone forget                       drop the pinned phone key (new phone or reinstalled app)
   mover received [--last N]                on the receiving Mac: what arrived, with status and size
   mover report --relay PHONE_IP [--plan FILE] [--out FILE]
                                            old Mac: check each planned folder on the new Mac and
@@ -1090,9 +1208,46 @@ export async function main(argv) {
       console.log(`${id.name}\ncheck number: ${checkNumber(id.pub)}\nfingerprint:  ${fingerprint(id.pub)}`);
       return 0;
     case 'pair': {
-      const relayName = await pair(takeOpt(args, '--relay'), id);
+      const relay = takeOpt(args, '--relay');
+      const relayName = await pair(relay, id);
       log(`approved by ${relayName || 'the phone'}`);
+      const phone = await learnPhoneKey(relay);
+      if (phone.old) log('this phone app has no files feature yet (mover phone): update the app to use it');
+      else log(`${phone.isNew ? 'pinned' : 'phone key unchanged:'} "${phone.name}", check ${phone.check}: it should match the phone app's "This phone" number`);
       return 0;
+    }
+    case 'phone': {
+      // Files on the phone itself, in its Download/Mac Mover folder.
+      const sub = args.shift();
+      const relay = takeOpt(args, '--relay');
+      if (sub === 'forget') { rmSync(phonePinFile(), { force: true }); log('forgot the phone key; run mover pair to pin it again'); return 0; }
+      if (!relay) throw new Error('usage: mover phone ls|put|get|forget --relay PHONE_IP ...');
+      if (sub === 'ls') {
+        const { code, files } = await phoneList(relay, id);
+        for (const f of files) console.log(`${human(f.size).padStart(9)}  ${new Date(f.modified).toISOString().slice(0, 16).replace('T', ' ')}  ${f.name}`);
+        if (!files.length && code === 0) log('no files in the phone\'s Download/Mac Mover yet');
+        return code;
+      }
+      if (sub === 'put') {
+        if (!args.length) throw new Error('usage: mover phone put --relay PHONE_IP FILE...');
+        for (const f of args) {
+          const r = await phonePut(relay, id, f);
+          if (r.code !== 0) return r.code;
+          log(`${basename(f)} -> phone as "${r.stored}", ${human(r.bytes)} in ${r.seconds.toFixed(1)}s`);
+        }
+        return 0;
+      }
+      if (sub === 'get') {
+        const dir = resolve(takeOpt(args, '--to') || join(homedir(), 'Downloads'));
+        if (!args.length) throw new Error('usage: mover phone get --relay PHONE_IP [--to DIR] NAME...');
+        for (const n of args) {
+          const r = await phoneGet(relay, id, n, dir);
+          if (r.code !== 0) return r.code;
+          log(`${n} -> ${r.target}, ${human(r.bytes)} in ${r.seconds.toFixed(1)}s`);
+        }
+        return 0;
+      }
+      throw new Error('usage: mover phone ls|put|get|forget --relay PHONE_IP ...');
     }
     case 'recv': {
       const relay = takeOpt(args, '--relay');

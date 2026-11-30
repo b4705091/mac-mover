@@ -10,6 +10,7 @@ import java.nio.file.Files;
  * Runs the relay on a computer, for tests and for a desk-side relay without the phone.
  *   java -cp relay/build dev.macmover.relay.DesktopMain [--port 7177] [--allowlist FILE]
  *        [--client client/mover.mjs] [--approve prompt|auto|deny]
+ *        [--phone-files DIR [--phone-key FILE]]   act as the phone too: paired Macs reach DIR
  * --approve auto is for tests only: it approves every pairing request.
  */
 public final class DesktopMain {
@@ -19,6 +20,8 @@ public final class DesktopMain {
     File client = new File("client/mover.mjs");
     String approve = "prompt";
     long limitMbps = 0;
+    File phoneDir = null;
+    File phoneKey = null;
     for (int i = 0; i < args.length; i++) {
       switch (args[i]) {
         case "--port": port = Integer.parseInt(args[++i]); break;
@@ -26,6 +29,8 @@ public final class DesktopMain {
         case "--client": client = new File(args[++i]); break;
         case "--approve": approve = args[++i]; break;
         case "--limit-mbps": limitMbps = Long.parseLong(args[++i]); break;
+        case "--phone-files": phoneDir = new File(args[++i]); break;
+        case "--phone-key": phoneKey = new File(args[++i]); break;
         default: throw new IllegalArgumentException("unknown option " + args[i]);
       }
     }
@@ -48,6 +53,11 @@ public final class DesktopMain {
           @Override public void log(String line) { System.out.println("[relay] " + line); System.out.flush(); }
         });
     relay.setRateLimit(limitMbps * 1_000_000L);
+    if (phoneDir != null) {
+      File key = phoneKey != null ? phoneKey : new File(phoneDir.getParentFile(), "phone-key.bin");
+      relay.setPhoneFiles(new PhoneFiles(PhoneFiles.loadOrCreateKey(key), new FolderStore(phoneDir),
+          new Relay.Listener() { @Override public void log(String line) { System.out.println("[phone] " + line); System.out.flush(); } }));
+    }
     relay.start();
     Runtime.getRuntime().addShutdownHook(new Thread(relay::stop));
     Thread.currentThread().join();

@@ -52,13 +52,27 @@ final class RelayState {
   volatile String activeTransfer;
   volatile dev.macmover.relay.Relay relay;
   final Progress progress = new Progress();
+  private final File phoneKeyFile;
+  private dev.macmover.relay.PhoneFiles.Identity phoneIdentity;
 
   private RelayState(Context app) {
+    phoneKeyFile = new File(app.getFilesDir(), "phone-key.bin");
     try {
       allowlist = new FileAllowlist(new File(app.getFilesDir(), "allowlist.txt"));
     } catch (IOException e) {
       throw new IllegalStateException("cannot read the allowlist", e);
     }
+  }
+
+  /** The phone's own key, made on first use; Macs pin it when they pair (mover pair). */
+  synchronized dev.macmover.relay.PhoneFiles.Identity phoneIdentity() throws IOException, java.security.GeneralSecurityException {
+    if (phoneIdentity == null) phoneIdentity = dev.macmover.relay.PhoneFiles.loadOrCreateKey(phoneKeyFile);
+    return phoneIdentity;
+  }
+
+  /** The phone key's check number, for the person to compare with what `mover pair` prints. */
+  String phoneCheck() {
+    try { return dev.macmover.relay.PhoneFiles.checkNumber(phoneIdentity().publicKey()); } catch (Exception e) { return "?"; }
   }
 
   void addListener(Runnable r) { listeners.add(r); }
