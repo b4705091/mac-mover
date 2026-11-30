@@ -987,7 +987,10 @@ export async function phoneGet(addr, id, name, dir) {
   let bytes = 0; let ended = false; let code;
   try {
     code = await phoneReply(ch, sock, (d) => { if (d === null) ended = true; else { writeSync(fd, d); bytes += d.length; } });
-  } finally { closeSync(fd); }
+  } catch (e) {
+    rmSync(part, { force: true }); // a broken or altered stream leaves nothing behind
+    throw e;
+  } finally { closeSync(fd); sock.destroy(); }
   if (code !== 0 || !ended) { rmSync(part, { force: true }); return { code: code || 1, bytes }; }
   const dot = basename(name).lastIndexOf('.');
   const stem = dot > 0 ? basename(name).slice(0, dot) : basename(name);
@@ -1211,9 +1214,14 @@ export async function main(argv) {
       const relay = takeOpt(args, '--relay');
       const relayName = await pair(relay, id);
       log(`approved by ${relayName || 'the phone'}`);
-      const phone = await learnPhoneKey(relay);
-      if (phone.old) log('this phone app has no files feature yet (mover phone): update the app to use it');
-      else log(`${phone.isNew ? 'pinned' : 'phone key unchanged:'} "${phone.name}", check ${phone.check}: it should match the phone app's "This phone" number`);
+      // The phone's own key is only for `mover phone`: a problem with it never fails the pairing.
+      try {
+        const phone = await learnPhoneKey(relay);
+        if (phone.old) log('this phone app has no files feature yet (mover phone): update the app to use it');
+        else log(`${phone.isNew ? 'pinned' : 'phone key unchanged:'} "${phone.name}", check ${phone.check}: it should match the phone app's "This phone" number`);
+      } catch (e) {
+        log(`paired, but phone files are off: ${e.message}`);
+      }
       return 0;
     }
     case 'phone': {

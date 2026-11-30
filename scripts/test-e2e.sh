@@ -338,26 +338,40 @@ OUT=$($C $MOVER phone ls --relay "$PR" 2>&1)
 echo "$OUT" | grep -q 'not approved on the phone' && ok "an unpaired Mac with the phone's key still gets nothing" || { bad "unpaired phone ls"; echo "$OUT"; }
 # A tampering middleman: flip one byte inside the first file frame, Mac -> phone
 TPORT=$((PORT+3))
-node -e '
-  const net = require("net"); const [lp, tp] = process.argv.slice(1).map(Number);
-  net.createServer((c) => { const u = net.connect(tp, "127.0.0.1"); let n = 0;
-    c.on("data", (d) => { if (n <= 6000 && n + d.length > 6000) { d = Buffer.from(d); d[6000 - n] ^= 1; } n += d.length; u.write(d); });
-    u.pipe(c); c.on("error", () => u.destroy()); u.on("error", () => c.destroy()); c.on("close", () => u.destroy()); }).listen(lp);
-' "$TPORT" "$PPORT" &
-PROXY_PID=$!
+# tamper_proxy up|down: flip byte 6000 of the stream Mac -> phone (up) or phone -> Mac (down)
+tamper_proxy() {
+  node -e '
+    const net = require("net"); const [lp, tp] = process.argv.slice(1, 3).map(Number); const dir = process.argv[3];
+    const flip = (n, d) => { if (n <= 6000 && n + d.length > 6000) { d = Buffer.from(d); d[6000 - n] ^= 1; } return d; };
+    net.createServer((c) => { const u = net.connect(tp, "127.0.0.1"); let up = 0; let down = 0;
+      c.on("data", (d) => { if (dir === "up") d = flip(up, d); up += d.length; u.write(d); });
+      u.on("data", (d) => { if (dir === "down") d = flip(down, d); down += d.length; c.write(d); });
+      c.on("error", () => u.destroy()); u.on("error", () => c.destroy()); c.on("close", () => u.destroy()); u.on("close", () => c.destroy()); }).listen(lp);
+  ' "$TPORT" "$PPORT" "$1" &
+  PROXY_PID=$!
+}
+tamper_proxy up
 sleep 0.5
 head -c 200000 /dev/urandom > "$WORK/pm/tampered.bin"
 OUT=$(limit 30 $A $MOVER phone put --relay "127.0.0.1:$TPORT" "$WORK/pm/tampered.bin" 2>&1); RC=$?
 sleep 0.5
 [ $RC -ne 0 ] && [ ! -e "$PF/tampered.bin" ] && [ -z "$(ls -A "$PF" | grep '^\.partial')" ] && grep -q 'failed authentication' "$WORK/phone.log" \
   && ok "a tampered frame is refused and the half-written file is dropped" || { bad "tampered put"; echo "$OUT"; ls -A "$PF"; tail -3 "$WORK/phone.log"; }
-kill $PROXY_PID 2>/dev/null; PROXY_PID=""
+kill $PROXY_PID 2>/dev/null; wait $PROXY_PID 2>/dev/null; PROXY_PID=""
+tamper_proxy down
+sleep 0.5
+OUT=$(limit 30 $A $MOVER phone get --relay "127.0.0.1:$TPORT" --to "$WORK/pgot" big.bin 2>&1); RC=$?
+[ $RC -ne 0 ] && echo "$OUT" | grep -q 'failed authentication' && [ ! -e "$WORK/pgot/big (2).bin" ] && [ -z "$(ls -A "$WORK/pgot" | grep 'mover-part')" ] \
+  && ok "a tampered frame on the way back is refused and leaves no partial file on the Mac" || { bad "tampered get"; echo "$OUT"; ls -A "$WORK/pgot"; }
+kill $PROXY_PID 2>/dev/null; wait $PROXY_PID 2>/dev/null; PROXY_PID=""
 # The phone comes back with another key (reinstalled app, or an impostor): refused until the user re-pins
 kill $PHONE_PID; wait $PHONE_PID 2>/dev/null; rm -f -- "${WORK:?}/phone-key.bin"; : > "$WORK/phone.log"; start_phone
 OUT=$($A $MOVER phone ls --relay "$PR" 2>&1); RC=$?
 [ $RC -ne 0 ] && echo "$OUT" | grep -q 'did not pin' && ok "a phone with a changed key is refused" || { bad "changed key, ls"; echo "$OUT"; cat "$WORK/phone.log"; }
+cp "$WORK/a/phone.json" "$WORK/pin-before.json"
 OUT=$($A $MOVER pair --relay "$PR" 2>&1); RC=$?
-[ $RC -ne 0 ] && echo "$OUT" | grep -q 'mover phone forget' && ok "pair refuses to re-pin silently and names the fix" || { bad "changed key, pair"; echo "$OUT"; }
+[ $RC -eq 0 ] && echo "$OUT" | grep -q 'phone files are off' && echo "$OUT" | grep -q 'mover phone forget' && cmp -s "$WORK/a/phone.json" "$WORK/pin-before.json" \
+  && ok "pair still succeeds, keeps the old pin and names the fix" || { bad "changed key, pair"; echo "$OUT"; }
 $A $MOVER phone forget 2>/dev/null; OUT=$($A $MOVER pair --relay "$PR" 2>&1 && $A $MOVER phone ls --relay "$PR" 2>&1)
 echo "$OUT" | grep -q 'big.bin' && ok "after phone forget and pair, the new key works" || { bad "re-pin"; echo "$OUT"; }
 kill $PHONE_PID 2>/dev/null; PHONE_PID=""

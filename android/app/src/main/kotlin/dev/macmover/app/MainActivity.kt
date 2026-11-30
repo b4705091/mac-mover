@@ -89,7 +89,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import dev.macmover.relay.Relay
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
@@ -137,9 +139,12 @@ private fun MoverScreen(state: RelayState) {
   val transfers = remember(tick) { state.relay?.let { state.progress.snapshot(it.activeTransfers()) } ?: emptyList() }
   val devices = remember(tick) { state.allowlist.all() }
   val pending = remember(tick) { state.pending() }
-  // MediaStore is cheap to ask, but not every second.
-  val phoneFiles = remember(tick / 3) {
-    if (DownloadsStore.supported()) runCatching { DownloadsStore(context).list() }.getOrNull() else null
+  // Read the phone's folder off the main thread, every few seconds: the screen must not slow the relay.
+  var phoneFiles by remember { mutableStateOf<List<dev.macmover.relay.PhoneFiles.Entry>?>(null) }
+  LaunchedEffect(tick / 3) {
+    if (DownloadsStore.supported()) {
+      phoneFiles = withContext(Dispatchers.IO) { runCatching { DownloadsStore(context).list() }.getOrNull() }
+    }
   }
   val phoneCheck = remember { state.phoneCheck() }
 
@@ -162,7 +167,7 @@ private fun MoverScreen(state: RelayState) {
       if (running) TransferCard(transfers)
       if (running) KeepAliveCard(tick)
       if (running) SetupCard(addrs)
-      if (phoneFiles != null) PhoneFilesCard(phoneFiles)
+      phoneFiles?.let { PhoneFilesCard(it) }
       MacsCard(devices, phoneCheck) {
         try { state.allowlist.remove(it.fingerprint()) } catch (e: Exception) { Toast.makeText(context, e.message, Toast.LENGTH_SHORT).show() }
         state.changed()

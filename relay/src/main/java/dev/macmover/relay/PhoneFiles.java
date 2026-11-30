@@ -122,15 +122,21 @@ public final class PhoneFiles {
     Upload up = store.create(name);
     long got = 0;
     boolean ok = false;
+    IOException storeError = null;
     try {
       for (;;) {
-        Channel.Frame f = ch.recv();
+        Channel.Frame f = ch.recv(); // a broken or altered stream ends the put at once
         if (f.type == EOF) break;
         if (f.type != DATA) throw new IOException("unexpected frame " + f.type);
         got += f.payload.length;
         if (got > size) throw new IOException("more bytes than announced");
-        up.out().write(f.payload);
+        // A storage error (phone full) is reported after the Mac has sent EOF, so the Mac reads
+        // the reason instead of a closed connection. The rest of the file is read and dropped.
+        if (storeError == null) {
+          try { up.out().write(f.payload); } catch (IOException e) { storeError = e; }
+        }
       }
+      if (storeError != null) throw new IOException("could not save " + name + ": " + storeError.getMessage());
       if (got != size) throw new IOException("file ended early: " + got + " of " + size + " bytes");
       up.out().close();
       String stored = up.commit();
