@@ -209,6 +209,7 @@ tail -n +$((BEFORE+1)) "$WORK/relay.log" | grep -c 'par-tar/ [123]/3) started' |
   || { bad "three parallel streams"; tail -n +$((BEFORE+1)) "$WORK/relay.log" | grep started; }
 OUT=$(limit 60 $A $MOVER send --relay "$RELAY" --parallel 3 -rlptgoH "$WORK/par/" par-rsync/ 2>&1)
 [ "$(sums "$WORK/par")" = "$(sums "$WORK/dst/par-rsync")" ] && ok "--parallel 3 with rsync copies identically" || { bad "--parallel rsync"; echo "$OUT"; }
+[ -z "$(ls "$WORK/a" | grep '^progress-')" ] && ok "sends leave no progress files behind" || { bad "progress files left"; ls "$WORK/a"; }
 # A group holding one big folder must land as that folder, not as its contents (regression)
 mkdir -p "$WORK/one/.big/inner" "$WORK/one/s1" "$WORK/one/s2"
 head -c 3000000 /dev/urandom > "$WORK/one/.big/inner/b.bin"; echo 1 > "$WORK/one/s1/x"; echo 2 > "$WORK/one/s2/y"

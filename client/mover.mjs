@@ -610,6 +610,18 @@ async function send(addr, args) {
   return code;
 }
 
+/** A send removes its progress files when it ends; this clears those of sends that were killed. */
+function sweepProgress() {
+  let names = [];
+  try { names = readdirSync(CONFIG_DIR); } catch { return; }
+  for (const n of names) {
+    const m = /^progress-(\d+)(-\d+)?$/.exec(n);
+    if (!m) continue;
+    try { process.kill(Number(m[1]), 0); continue; } catch (e) { if (e.code === 'EPERM') continue; }
+    rmSync(join(CONFIG_DIR, n), { force: true });
+  }
+}
+
 /**
  * Splits one source folder's entries into N groups of about equal size and sends them at once,
  * one stream each: openrsync and the per-stream encryption each use one CPU core, so several
@@ -630,7 +642,7 @@ async function sendParallel(addr, args, opts) {
   const live = groups.filter((g) => g.names.length);
   const total = live.reduce((s, g) => s + g.size, 0);
   log(`${entries.length} entries, ${human(total)}, in ${live.length} parallel streams`);
-  mkdirSync(CONFIG_DIR, { recursive: true });
+  mkdirSync(CONFIG_DIR, { recursive: true }); sweepProgress();
   const files = live.map((_, i) => join(CONFIG_DIR, `progress-${process.pid}-${i}`));
   const read = () => files.reduce((acc, f) => {
     try { const [p, w] = readFileSync(f, 'utf8').trim().split(' ').map(Number); acc.plain += p || 0; acc.wire += w || 0; } catch { /* not started */ }
@@ -648,7 +660,7 @@ async function sendParallel(addr, args, opts) {
     return once(child, 'exit').then(([c]) => c ?? 1);
   }));
   stop();
-  for (const f of files) { try { writeFileSync(f, ''); } catch { /* ignore */ } }
+  for (const f of files) rmSync(f, { force: true });
   return codes.find((c) => c !== 0) ?? 0;
 }
 
@@ -743,7 +755,7 @@ async function sendRsync(addr, args, opts) {
 
   // Pass 2: the real copy; rsh reports its byte counts through a file.
   const pfile = join(CONFIG_DIR, `progress-${process.pid}`);
-  mkdirSync(CONFIG_DIR, { recursive: true });
+  mkdirSync(CONFIG_DIR, { recursive: true }); sweepProgress();
   const stop = progressPrinter(total, () => {
     try { const [p, w] = readFileSync(pfile, 'utf8').trim().split(' ').map(Number); return { plain: p || 0, wire: w || 0 }; } catch { return { plain: 0, wire: 0 }; }
   });
@@ -751,7 +763,7 @@ async function sendRsync(addr, args, opts) {
     MOVER_PROGRESS: pfile, MOVER_QUIET: '1', MOVER_TOTAL: String(total), MOVER_LABEL: dest,
   }), 'exit');
   stop();
-  try { writeFileSync(pfile, ''); } catch { /* ignore */ }
+  rmSync(pfile, { force: true });
   return code ?? 1;
 }
 
