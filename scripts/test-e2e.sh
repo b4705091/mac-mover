@@ -290,12 +290,19 @@ resend() { for _ in 1 2 3; do limit 30 $A $MOVER send --relay "$RELAY" --no-prog
 resend --exclude node_modules/ "$H/done/" rep/done/
 resend "$H/half/" rep/half/
 echo h4 > "$H/half/f4"
+# Launch agents: one runs a program no copy item carries (reported), one a planned folder (not)
+mkdir -p "$H/Library/LaunchAgents" "$H/Library/Application Support/tool"; echo run > "$H/Library/Application Support/tool/run"
+plutil -create xml1 "$H/Library/LaunchAgents/local.lost.plist"; plutil -insert ProgramArguments -array "$H/Library/LaunchAgents/local.lost.plist"
+plutil -insert ProgramArguments.0 -string "$H/Library/Application Support/tool/run" "$H/Library/LaunchAgents/local.lost.plist"
+plutil -create xml1 "$H/Library/LaunchAgents/local.kept.plist"; plutil -insert Program -string "$H/done/f1" "$H/Library/LaunchAgents/local.kept.plist"
 OUT=$(limit 60 $A $MOVER report --relay "$RELAY" --plan "$WORK/plan.json" --home "$H" --out "$WORK/report.html" 2>&1)
 kill $RECV 2>/dev/null; wait $RECV 2>/dev/null
 echo "$OUT" | grep -qE '^copied +done +done  \(3 files' && echo "$OUT" | grep -qE '^copied +partial +half .*1 files, .* missing' \
   && echo "$OUT" | grep -qE '^copied +not started +todo' && ok "report: complete, incomplete and not started, build output not counted" || { bad "report copy status"; echo "$OUT"; }
 echo "$OUT" | grep -qE "^skipped +[0-9.]+ KB +$H/cache  cache, rebuilt" && echo "$OUT" | grep -q '^redo       make a new SSH key' \
   && ok "report: skips with size and reason, redo list" || { bad "report skips"; echo "$OUT"; }
+[ "$(echo "$OUT" | grep -c '^agent-gap')" = 1 ] && echo "$OUT" | grep -q "^agent-gap  local.lost  needs .*/home/Library/Application Support/tool/run$" \
+  && ok "report names a launch agent whose program no copy item carries" || { bad "report agent gap"; echo "$OUT" | grep agent; }
 [ "$(echo "$OUT" | grep '^undecided' | sed 's/.*\///' | tr '\n' ' ')" = "forgot " ] \
   && ok "report: only the undecided folder is listed (not Library, .DS_Store or planned ones)" || { bad "report undecided"; echo "$OUT"; }
 grep -q '<b>1 / 3</b>folders complete' "$WORK/report.html" && grep -q 'forgot' "$WORK/report.html" && ! grep -qiE '<script|https?://' "$WORK/report.html" \

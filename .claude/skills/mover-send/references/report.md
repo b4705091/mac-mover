@@ -31,6 +31,8 @@ it stays in `~/.config/mac-mover/`, never in this repository.
   incomplete (with files and size missing), not started, or not checked when it cannot reach it;
 - sizes each `skip` path;
 - lists every home-folder entry that is in neither list, largest first, as "not decided";
+- names each custom launch agent whose program or folder in the home folder no copy item carries
+  (`agent-gap` lines): add that folder to the plan, or the agent starts nothing on the new Mac;
 - writes `~/mac-mover-dumps/move-report.html` (no scripts, nothing loaded from the web) and prints
   the same as text lines (`copied`, `skipped`, `undecided`, `redo`) plus a summary.
 

@@ -1156,6 +1156,37 @@ function lacking(addr, item) {
   });
 }
 
+/**
+ * Launch agents whose program or working folder in the home folder no copy item carries: the
+ * agent arrives with ~/Library/LaunchAgents but would start nothing on the new Mac.
+ */
+export function agentGaps(home, items) {
+  const dir = join(home, 'Library', 'LaunchAgents');
+  let names = [];
+  try { names = readdirSync(dir).filter((n) => n.endsWith('.plist')); } catch { return []; }
+  const covered = items.flatMap((i) => i.src).map((s) => resolve(s));
+  const inHome = (s) => {
+    if (s.startsWith(`${home}/`)) return [s];
+    return (s.match(new RegExp(`${home.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}/[^\\s"';:]+`, 'g')) || []);
+  };
+  const gaps = [];
+  for (const n of names) {
+    // Vendor and Homebrew agents are set up again by their installers, as launchd-restore treats them.
+    if (/^homebrew\.mxcl\./.test(n) || VENDOR.test(n.replace(/\.plist$/, ''))) continue;
+    let d;
+    try { d = JSON.parse(execFileSync('plutil', ['-convert', 'json', '-o', '-', join(dir, n)]).toString()); } catch { continue; }
+    const fields = [d.Program, ...(d.ProgramArguments || []), d.WorkingDirectory].filter((x) => typeof x === 'string')
+      .map((x) => x.replace(/\/{2,}/g, '/'));
+    // Logs are written fresh; cloud-storage folders sync themselves onto the new Mac.
+    const paths = new Set(fields.flatMap(inHome).map((x) => resolve(x))
+      .filter((x) => !x.startsWith(join(home, 'Library', 'Logs')) && !x.startsWith(join(home, 'Library', 'CloudStorage')) && existsSync(x)));
+    for (const x of paths) {
+      if (!covered.some((c) => x === c || x.startsWith(`${c}/`))) gaps.push({ agent: n.replace(/\.plist$/, ''), path: x });
+    }
+  }
+  return gaps;
+}
+
 /** Builds the report's data: each copy item checked against the new Mac, then skips and the rest. */
 export async function buildReport(plan, { addr, home, parallel = 4 }) {
   const items = planItems(plan, home);
@@ -1192,7 +1223,7 @@ export async function buildReport(plan, { addr, home, parallel = 4 }) {
     try { mtime = lstatSync(p).mtime.toISOString().slice(0, 10); } catch { /* gone */ }
     return { path: p, bytes: duBytes(p), mtime };
   }).sort((a, b) => b.bytes - a.bytes);
-  return { time: new Date().toISOString(), home, copied, skipped, open, redo: plan.redo || [] };
+  return { time: new Date().toISOString(), home, copied, skipped, open, agents: agentGaps(home, items), redo: plan.redo || [] };
 }
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -1237,6 +1268,8 @@ ${rows(r.skipped, (s) => `<tr><td><code>${esc(short(s.path))}</code></td><td cla
 <table><tr><th>Path</th><th class="n">Size</th><th colspan="2">Last changed</th></tr>
 ${rows(r.open, (o) => `<tr><td><code>${esc(short(o.path))}</code></td><td class="n">${human(o.bytes)}</td><td colspan="2"><span class="pill partial">not decided</span> <span class="muted">${esc(o.mtime)}</span></td></tr>`)}
 </table>
+<h2>Launch agents missing their program</h2><p class="muted">Each agent is copied with ~/Library/LaunchAgents, but the program or folder it runs is in no copy item.</p>
+${(r.agents || []).length ? `<table><tr><th>Agent</th><th colspan="3">Needs</th></tr>${r.agents.map((g) => `<tr><td><code>${esc(g.agent)}</code></td><td colspan="3"><code>${esc(short(g.path))}</code></td></tr>`).join('')}</table>` : '<p class="muted">None: every agent\'s program is copied.</p>'}
 <h2>To redo on the new Mac</h2>
 ${r.redo.length ? `<ul>${r.redo.map((x) => `<li>${esc(x)}</li>`).join('')}</ul>` : '<p class="muted">Nothing listed.</p>'}
 </main></body></html>
@@ -1445,8 +1478,9 @@ export async function main(argv) {
       }
       for (const s of r.skipped) console.log(`skipped    ${human(s.bytes).padEnd(11)} ${s.path}  ${s.reason}`);
       for (const o of r.open) console.log(`undecided  ${human(o.bytes).padEnd(11)} ${o.path}`);
+      for (const g of r.agents) console.log(`agent-gap  ${g.agent}  needs ${g.path}`);
       for (const x of r.redo) console.log(`redo       ${x}`);
-      log(`${r.copied.filter((c) => c.status === 'done').length} of ${r.copied.length} folders complete, ${r.open.length} not decided; report: ${out}`);
+      log(`${r.copied.filter((c) => c.status === 'done').length} of ${r.copied.length} folders complete, ${r.open.length} not decided, ${r.agents.length} launch agents missing their program; report: ${out}`);
       return 0;
     }
     default:
