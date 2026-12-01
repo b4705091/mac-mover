@@ -139,6 +139,11 @@ to install now; the person may have granted admin rights for the move, or may no
   choosing in place of `<new password>`.
   Never ask for any password in chat.
 
+- **macOS settings:** if `~/mac-mover-dumps/prefs/restore.sh` arrived, list the settings it
+  imports (one `.plist` per domain beside it, plus keyboard lines), ask once, then run it. Tell
+  the person to log out and in for keyboard and trackpad settings, and to pair Bluetooth
+  keyboards and mice again: pairings never move.
+
 Report what was installed, what failed (with its error) and what is left to the person or IT.
 
 ## 7. Background agents (after the person's tools are installed)

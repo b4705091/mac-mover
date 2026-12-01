@@ -53,33 +53,25 @@ Before the first item, run the cable test once:
 receiver running, and decides whether a direct cable mode is worth building; skip it when no
 Thunderbolt/USB4 cable connects the Macs.
 
-Run each item in the background, in the planned order. `DEST` is relative to the new Mac's home,
-so mirror the path. A folder goes in two passes; a few single files skip pass 1:
+Then send the whole plan in the background; it logs each item and pass:
 
 ```bash
-# pass 1, first copy: 4 compressed tar streams (fastest on many small files)
-node "$M" send --relay <ip> --tar --zip --parallel 4 <excludes> "$HOME/Projects/" Projects/
-# pass 2: rsync fills anything pass 1 missed, resumes after an interruption, sets created dates
-node "$M" send --relay <ip> -rlptgoH --partial --zip --keep-created <excludes> "$HOME/Projects/" Projects/
+node "$M" move --relay <ip>                  # every plan item, in the plan's order
+node "$M" move --relay <ip> --only "<name>"  # one item, or a comma list
 ```
 
-- Measured on a 69,000-file, 1.1 GB repo through a relay capped at 25 MB/s (a phone hotspot):
-  4 compressed tar streams 37 s, one stream 44 s, rsync 49 s; uncapped, 4 tar streams reach
-  59 MB/s. Every copy was checksum-identical. The receiver must run with `--parallel 4`.
-- Pass 1 can only start the folder: if it fails partway, go straight to pass 2, never rerun pass 1.
-- Use `-rlptgoH`, not `-a`: `-a` includes special files, and macOS's rsync stops on sockets
-  (git's `fsmonitor--daemon.ipc`). Finder tags and other extended attributes are not moved
-  unless the user asks: `--tar-meta` keeps them, at a third of the speed.
-- Add `--keep-created` to pass 2: after the copy it sets each file's created date on the new Mac
-  to the original (otherwise it becomes the modified date). Modified dates always move.
-
+- A big single folder goes as 4 compressed tar streams, then an rsync pass that fills gaps,
+  resumes and sets created dates; the rest goes as rsync alone, retried 3 times. The receiver
+  must run with `--parallel 4`. A missing source is named and left out.
+- `"mode": "tar-meta"` on an item (`~/Applications`) keeps extended attributes, where some apps
+  keep their code signature; Finder tags elsewhere do not move unless the user asks.
+- Measured on a 5 GHz hotspot: 47-65 MB/s of files, about 90 GB in 37 minutes.
 - `send` first dry-runs to find what the new Mac still lacks (`N files, X GB to send`), then logs
   `done / total  %  rate  ETA` every 10 s, and `sent X in T, R/s` at the end. Read that log to
   answer progress questions; the phone app shows the same live.
-- Each `send` waits up to 2 minutes for the receiver. `no receiver` or a timeout means the new
-  Mac's receiver is not running: ask the user to start it, then rerun.
-- On any other failure, rerun the same command (it resumes) up to 3 times, then stop and report
-  the last error with its output.
+- Each send waits up to 2 minutes for the receiver. `nobody answered` or a timeout means the
+  new Mac's receiver is not running: ask the user to start it, then rerun with `--only`.
+- Items still failing at the end: rerun `move --catch-up --only <names>`, then report the error.
 - Never pass `--delete`; the receiver refuses it unless started with `--allow-delete`.
 - Report the peer's check number from the first `connected to "…" (check …)` line once, so the
   user can compare it with `id` on the new Mac: both Macs may carry the same name.
@@ -94,8 +86,8 @@ with `-n -i -c` (it reads every file on both Macs, so it takes about as long as 
 "Not decided" list is home-folder content in neither list: ask about it before calling the move done.
 
 The person may keep working while the copy runs. Before they switch Macs, ask them to quit
-Claude Code sessions, editors and other apps that write into the copied folders, then rerun pass 2
-for every item as a catch-up (it sends only what changed, usually seconds) and verify again.
+Claude Code sessions, editors and other apps that write into the copied folders, then run
+`move --relay <ip> --catch-up` (only what changed; tar-meta items are left alone) and verify again.
 Files deleted or renamed on this Mac during the move stay on the new Mac under their old names:
 say so, and only if the person asks, add `--delete` to that catch-up and tell them the new Mac's
 receiver must be restarted with `--allow-delete` for it.

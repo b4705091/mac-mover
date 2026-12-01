@@ -18,7 +18,8 @@ it stays in `~/.config/mac-mover/`, never in this repository.
 - `copy`: one entry per `send`. `src` and `dest` are exactly what the send uses (a trailing `/`
   copies a folder's contents into `dest`; `dest` is relative to the new Mac's home). `exclude` lists
   `--exclude` patterns; `"@build"` stands for the build-output excludes in
-  [inventory.md](inventory.md).
+  [inventory.md](inventory.md). `"mode": "tar-meta"` sends the item as one tar pass that keeps
+  extended attributes (apps); `move --catch-up` leaves such items alone.
 - `skip`: every home-folder entry decided against, with the reason the user will read. Secrets the
   user said no to go here too.
 - `redo`: what the new Mac still needs by hand: secrets not copied, installs, database steps.

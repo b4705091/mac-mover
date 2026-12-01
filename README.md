@@ -73,10 +73,15 @@ old Mac ──out──▶  phone relay  ◀──out── new Mac
    node mover.mjs note --relay <phone-ip> "move complete"
    ```
    Use `-rlptgoH`, not `-a`: macOS's rsync stops on sockets, which `-a` includes. `SRC/` sends
-   the folder's contents, `SRC` the folder itself, in every mode.
+   the folder's contents, `SRC` the folder itself, in every mode. With a private plan
+   (`~/.config/mac-mover/plan.json`, which `/mover-send` writes), `node mover.mjs move --relay
+   <phone-ip>` sends every item in order the same way, and `--catch-up` later sends only what
+   changed.
 5. **Apps and databases:** the old Mac writes a private install list and database dumps to
    `~/mac-mover-dumps`; on the new Mac Claude installs from that list and loads the dumps into a
-   fresh MySQL LTS (runbook step 6). Passwords are typed by you, never given to Claude.
+   fresh MySQL LTS (runbook step 6). Passwords are typed by you, never given to Claude. Dock,
+   Finder, keyboard, trackpad and terminal settings go the same way: exported here, imported
+   there by `~/mac-mover-dumps/prefs/restore.sh`.
 6. **Background agents:** `mover launchd-snapshot` on the old Mac, `mover launchd-restore`
    (dry run, then `--apply`) on the new one once its tools are installed.
 

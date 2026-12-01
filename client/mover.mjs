@@ -1055,6 +1055,72 @@ export function planItems(plan, home) {
   }));
 }
 
+/** Kilobytes on disk under the sources, as du counts them. */
+function duKB(sources) {
+  return execFileSync('du', ['-sk', ...sources]).toString().trim().split('\n')
+    .reduce((s, l) => s + Number(l.split('\t')[0] || 0), 0);
+}
+
+/**
+ * The sends that carry out a plan, item by item in its order. A big single folder goes as one
+ * compressed tar pass (fastest on a first copy) and then an rsync pass that fills gaps and sets
+ * created dates; everything else goes as the rsync pass alone. An item with "mode": "tar-meta"
+ * (apps) goes as one tar pass that keeps extended attributes, where some apps keep their code
+ * signature. A catch-up sends rsync passes only and leaves tar-meta items alone: rsync without
+ * -X would drop the attributes of any file it rewrites. Sources that do not exist are left out.
+ */
+export function movePlan(plan, home, { catchUp = false, parallel = 4, tarOverKB = 300 * 1024, sizeKB = duKB, exists = existsSync } = {}) {
+  return planItems(plan, home).map((it, i) => {
+    const tarMeta = plan.copy[i].mode === 'tar-meta';
+    const src = it.src.filter((s) => exists(s));
+    const missing = it.src.filter((s) => !exists(s));
+    const ex = it.exclude.flatMap((e) => ['--exclude', e]);
+    const rsync = { kind: 'rsync', args: ['-rlptgoH', '--partial', '--zip', '--keep-created', ...ex, ...src, it.dest] };
+    const tar = { kind: 'tar', args: ['--tar', ...(tarMeta ? ['--tar-meta'] : []), '--zip', '--parallel', String(parallel), ...ex, ...src, it.dest] };
+    let passes = [rsync];
+    let note = '';
+    if (!src.length) passes = [];
+    else if (tarMeta && catchUp) { passes = []; note = 'left out of the catch-up: rsync would drop its extended attributes'; }
+    else if (tarMeta) passes = [tar];
+    else if (!catchUp && src.length === 1 && src[0].endsWith('/') && sizeKB(src) > tarOverKB) passes = [tar, rsync];
+    return { name: it.name, missing, passes, note };
+  });
+}
+
+/** Runs movePlan's sends: each as its own `mover send`, rsync passes retried, a tar pass never. */
+async function runMove(addr, plan, home, opts) {
+  const self = fileURLToPath(import.meta.url);
+  const items = movePlan(plan, home, opts).filter((x) => !opts.only || opts.only.includes(x.name));
+  if (opts.only) for (const n of opts.only) if (!items.some((x) => x.name === n)) log(`no plan item named "${n}"`);
+  const failed = [];
+  let sent = 0;
+  for (const item of items) {
+    for (const m of item.missing) log(`${item.name}: ${m} does not exist, left out`);
+    if (item.note) log(`${item.name}: ${item.note}`);
+    if (!item.passes.length) continue;
+    let code = 0;
+    for (const [k, pass] of item.passes.entries()) {
+      // A tar pass resends everything, so it runs once; the rsync pass after it fills any gap.
+      const tries = pass.kind === 'tar' ? 1 : 3;
+      log(`${item.name}: ${pass.kind} pass`);
+      for (let t = 1; t <= tries; t++) {
+        if (t > 1) await new Promise((r) => setTimeout(r, 3000));
+        const child = spawn(process.execPath, [self, 'send', '--relay', addr, ...pass.args], { stdio: 'inherit' });
+        [code] = await once(child, 'exit');
+        code ??= 1;
+        if (code === 0) break;
+        log(`${item.name}: ${pass.kind} pass ended with ${code}${t < tries ? ', trying again' : ''}`);
+      }
+      if (code !== 0 && k < item.passes.length - 1) code = 0;
+    }
+    if (code === 0) sent++; else failed.push(item.name);
+    log(`${item.name}: ${code === 0 ? 'done' : 'FAILED'}`);
+  }
+  log(failed.length ? `${sent} items sent; failed: ${failed.join(', ')}. Rerun with --catch-up to resume.`
+    : `all ${sent} items sent`);
+  return failed.length ? 1 : 0;
+}
+
 /**
  * Home entries the plan neither copies nor skips: where a forgotten folder shows up. An entry
  * counts as decided when a copy source or a skip path is the entry or lies inside it.
@@ -1189,6 +1255,9 @@ const USAGE = `mover: copy files between two Macs through the phone relay.
                                            end to end encrypted to the phone key pinned at pair
   mover phone forget                       drop the pinned phone key (new phone or reinstalled app)
   mover received [--last N]                on the receiving Mac: what arrived, with status and size
+  mover move --relay PHONE_IP [--catch-up] [--only NAME,NAME] [--plan FILE]
+                                           old Mac: send every plan item in order (big folders tar, then
+                                           rsync); --catch-up sends only what changed since
   mover report --relay PHONE_IP [--plan FILE] [--out FILE]
                                            old Mac: check each planned folder on the new Mac and
                                            write a page of copied / left behind / not decided
@@ -1329,6 +1398,21 @@ export async function main(argv) {
         } catch { /* skip a torn line */ }
       }
       return 0;
+    }
+    case 'move': {
+      // Old Mac: the agreed plan, every item in order. --catch-up resends only what changed.
+      const relay = takeOpt(args, '--relay');
+      if (!relay) throw new Error('move needs --relay PHONE_IP');
+      const planFile = takeOpt(args, '--plan') || join(CONFIG_DIR, 'plan.json');
+      const home = resolve(takeOpt(args, '--home') || homedir());
+      const only = takeOpt(args, '--only');
+      const catchUp = Boolean(takeOpt(args, '--catch-up', false));
+      const parallel = Number(takeOpt(args, '--parallel') || 4);
+      const tarOver = takeOpt(args, '--tar-over-mb');
+      if (!existsSync(planFile)) throw new Error(`no plan at ${planFile}: /mover-send writes it at its planning step`);
+      return runMove(relay, JSON.parse(readFileSync(planFile, 'utf8')), home, {
+        catchUp, parallel, only: only ? only.split(',') : null, ...(tarOver !== undefined ? { tarOverKB: Number(tarOver) * 1024 } : {}),
+      });
     }
     case 'report': {
       // Old Mac, after the copy (or any time during it): every planned folder checked against the

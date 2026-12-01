@@ -303,6 +303,34 @@ grep -q '<b>1 / 3</b>folders complete' "$WORK/report.html" && grep -q 'forgot' "
 OUT=$($A $MOVER report --plan "$WORK/plan.json" --home "$H" --out "$WORK/report2.html" 2>&1)
 [ "$(echo "$OUT" | grep -c '^copied     unchecked')" = 3 ] && ok "report without a relay marks folders unchecked" || { bad "report offline"; echo "$OUT"; }
 
+# mover move: the whole plan in order; big folders tar then rsync, files rsync, tar-meta items
+# keep extended attributes; --catch-up sends only what changed and leaves tar-meta items alone
+MH="$WORK/mhome"; mkdir -p "$MH/big/sub" "$MH/apps/A.app" "$MH/cfg/inner"
+for i in 1 2 3 4 5 6; do head -c $((RANDOM * 20)) /dev/urandom > "$MH/big/sub/b$i"; done
+echo rc > "$MH/.rc"; echo inner > "$MH/cfg/inner/settings"; echo launcher > "$MH/apps/A.app/run"
+xattr -w com.example.sig signed "$MH/apps/A.app/run"
+cat > "$WORK/mplan.json" <<EOF
+{"copy": [
+  {"name": "dots", "src": ["~/.rc", "~/.gone"], "dest": "mv/"},
+  {"name": "inner", "src": ["~/cfg/inner/settings"], "dest": "mv/inner/"},
+  {"name": "big", "src": ["~/big/"], "dest": "mv/big/"},
+  {"name": "apps", "src": ["~/apps/"], "dest": "mv/apps/", "mode": "tar-meta"}]}
+EOF
+limit 120 $B $MOVER recv --relay "$RELAY" --root "$WORK/dst" --parallel 2 2>"$WORK/recvm.err" &
+RECVM=$!
+wait_for 1 "waiting for the other Mac" "$WORK/recvm.err" 10
+OUT=$(limit 100 $A $MOVER move --relay "$RELAY" --plan "$WORK/mplan.json" --home "$MH" --parallel 2 --tar-over-mb 0 2>&1)
+[ -f "$WORK/dst/mv/.rc" ] && [ -f "$WORK/dst/mv/inner/settings" ] && [ "$(sums "$MH/big")" = "$(sums "$WORK/dst/mv/big")" ] \
+  && echo "$OUT" | grep -q 'all 4 items sent' && ok "move sends every plan item" || { bad "move"; echo "$OUT"; }
+echo "$OUT" | grep -q '\.gone does not exist, left out' && ok "move leaves out a missing source and still sends the rest" || { bad "move missing source"; echo "$OUT"; }
+echo "$OUT" | grep -q 'big: tar pass' && echo "$OUT" | grep -q 'big: rsync pass' && ok "move sends a big folder as tar, then rsync" || { bad "move passes"; echo "$OUT"; }
+[ "$(xattr -p com.example.sig "$WORK/dst/mv/apps/A.app/run" 2>/dev/null)" = signed ] && ok "move keeps extended attributes on a tar-meta item" || { bad "move tar-meta"; echo "$OUT"; }
+echo changed >> "$MH/big/sub/b1"; echo new > "$MH/apps/A.app/new"
+OUT=$(limit 100 $A $MOVER move --relay "$RELAY" --plan "$WORK/mplan.json" --home "$MH" --parallel 2 --tar-over-mb 0 --catch-up 2>&1)
+kill $RECVM 2>/dev/null; wait $RECVM 2>/dev/null
+[ "$(sums "$MH/big")" = "$(sums "$WORK/dst/mv/big")" ] && ! echo "$OUT" | grep -q 'tar pass' && [ ! -e "$WORK/dst/mv/apps/A.app/new" ] \
+  && echo "$OUT" | grep -q 'apps: left out of the catch-up' && ok "move --catch-up sends changes by rsync only and leaves tar-meta items alone" || { bad "move catch-up"; echo "$OUT"; }
+
 # Files on the phone itself: the desktop relay stands in for the phone, its folder for Downloads
 OUT=$($A $MOVER pair --relay "$RELAY" 2>&1)
 echo "$OUT" | grep -q 'no files feature yet' && ok "pair against an app without phone files says to update it" || { bad "pair, old app"; echo "$OUT"; }

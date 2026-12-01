@@ -105,6 +105,30 @@ item of its own (`dest: mac-mover-dumps/`), sent last, after the dumps are writt
 
 Say that Homebrew and `.pkg` installers need admin rights on the new Mac.
 
+## macOS settings: export here, import there
+
+Offer these as one multi-select question: Dock, Finder and screenshots; keyboard and trackpad;
+iTerm2 and Terminal; fonts and Quick Actions. Copying a preference file does not work (`cfprefsd`
+writes its cached copy back), so for each chosen domain run `defaults export <domain>
+~/mac-mover-dumps/prefs/<domain>.plist` and write `~/mac-mover-dumps/prefs/restore.sh` with one
+`defaults import <domain> <domain>.plist` per file, ending in
+`killall cfprefsd Dock Finder SystemUIServer`.
+
+- Domains: `com.apple.dock com.apple.finder com.apple.screencapture`; `com.apple.HIToolbox`
+  (input sources) `com.apple.symbolichotkeys` (shortcuts) `com.apple.AppleMultitouchTrackpad
+  com.apple.driver.AppleBluetoothMultitouch.trackpad`; `com.googlecode.iterm2 com.apple.Terminal`.
+- The global domain holds far more than these, so never import it whole: write only the keyboard
+  and trackpad keys the user changed (`KeyRepeat`, `InitialKeyRepeat`,
+  `com.apple.swipescrolldirection`, `com.apple.trackpad.*`, `NSAutomatic*`…) as
+  `defaults write -g <key> '<xml value>'` lines.
+- Modifier-key remaps sit in `defaults -currentHost read -g` as
+  `com.apple.keyboard.modifiermapping.<vendor>-<product>-0`, one per keyboard model. Their keys
+  contain dots, which `plutil -extract` cannot address: read them with Python's `plistlib` and
+  write `defaults -currentHost write -g <key> '<array>…</array>'` lines.
+- Fonts and Quick Actions are files: plan items `~/Library/Fonts/` and `~/Library/Services/`.
+- Bluetooth pairings, the Keychain and Wi-Fi networks do not move: put "pair the keyboard and
+  mouse again" in `redo`, with running `restore.sh` and logging out and in.
+
 ## Ask first, one item at a time
 
 Each of these is its own yes/no question with its size and what it holds (an AskUserQuestion card
