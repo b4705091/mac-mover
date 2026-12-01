@@ -116,6 +116,11 @@ If `~/mac-mover-dumps/apps.md` arrived, it is the person's install list from the
 private: read it here, never copy it anywhere else. Show its groups as a plan and ask once which
 to install now; the person may have granted admin rights for the move, or may not.
 
+The old Mac's shell files (`~/.zshrc`, `~/.bash_profile`, `~/.zshenv`) arrive with the home
+folder and still point at its own paths. Every later pass over the home folder copies them
+again and drops what you added, so if the receiver is running again, finish the installs, then
+add the new tools' `PATH` lines last and check with `bash -lc` and `zsh -ic` that they load.
+
 - **"From IT" group:** never install it yourself; the company's self-service portal does.
 - **Homebrew:** if `/opt/homebrew/bin/brew` is missing, give the person the install command from
   brew.sh to run in their own Terminal: it asks for their password, which you never type or ask
@@ -129,7 +134,9 @@ to install now; the person may have granted admin rights for the move, or may no
   `~/.local/bin` for slow ones. Run one `brew install` at a time: two at once fail on each
   other's locks.
 - **Runtimes:** the list names the version to install; old versions it marks as not needed stay
-  out. Node is already done (step 1). Prefer the user-level route the list gives (sdkman, a
+  out. Node is already done (step 1). Java: install the vendor the list names for each major
+  (sdkman's `-graal`, `-tem` and so on are different vendors); if it names only a version, ask
+  which vendor before installing. Prefer the user-level route the list gives (sdkman, a
   tarball in `~/.local`) when there is no admin right. sdkman's installer refuses macOS's
   bash 3.2: run it with bash 4 or later (Homebrew's, or GNU bash built with
   `./configure --prefix=$HOME/.local && make install`), and use `?rcupdate=false` on its URL if

@@ -123,7 +123,11 @@ item of its own (`dest: mac-mover-dumps/`), sent last, after the dumps are writt
 - Homebrew: `brew leaves`, `brew list --cask`, `brew tap`;
 - runtimes and the LTS to install instead of copying: `/usr/libexec/java_home -V`, sdkman
   candidates, nvm / Node versions, `npm ls -g --depth=0`, pnpm through corepack, Go, Python
-  (export each conda or venv environment: `conda env export -n <env> --no-builds`);
+  (export each conda or venv environment: `conda env export -n <env> --no-builds`). For Java,
+  write the vendor as well as the major version (sdkman identifiers such as `25.0.5.1-graal`):
+  when the old Mac mixes vendors, ask which one the new Mac should use for each major instead of
+  picking one, and never swap in another vendor (Temurin, Zulu, OpenJDK) on your own. Oracle
+  GraalVM for JDK 21 stops at 21.0.4 on sdkman: later 21 updates are not under its free licence;
 - editor extensions: `code --list-extensions > ~/mac-mover-dumps/vscode-extensions.txt`. When
   `code` is not on `PATH`, call it inside the app (`"<Visual Studio Code.app>/Contents/Resources/app/bin/code"`,
   in `/Applications` or `~/Applications`); never list `~/.vscode/extensions` instead: it also
