@@ -45,6 +45,17 @@ which IT issues again) and any `*.p12` / `*.pfx` files. A certificate with no fi
 exported by the user in Keychain Access, with a password they type: never by Claude, and the
 Keychain itself does not move. Put the import steps in `redo`.
 
+## Remote desktop connections
+
+Windows App (formerly Microsoft Remote Desktop) is sandboxed: its saved PCs sit in
+`~/Library/Containers/com.microsoft.rdc.macos/Data/Library/Application Support/com.microsoft.rdc.macos/com.microsoft.rdc.application-data.sqlite`,
+and writing into another app's container on the new Mac can be blocked. Export instead: open the
+database read-only, write one `.rdp` file per row of `ZBOOKMARKENTITY` into
+`~/mac-mover-dumps/windows-app/` (`ZRDPSTRING` is the full `.rdp` text; add `full address` from
+`ZHOSTNAME` and `username` from the linked `ZCREDENTIALENTITY` when missing), and list each
+workspace subscription (`ZWORKSPACEENTITY`: display name and `ZURL`) in a README to add again
+with a sign-in. Passwords stay in the Keychain; the app asks on first connect.
+
 ## Databases: dump, never copy their files
 
 A database's own files are tied to its exact version and are usually unreadable to the user.
