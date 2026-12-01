@@ -38,8 +38,8 @@ node "$M" pair --relay <ip>
 If the user named folders, copy those. Otherwise read [references/inventory.md](references/inventory.md),
 measure the candidates it lists with `du -sh`, check git repos for unpushed work as it says, and
 show one table: what goes, what is skipped and why, the size. Ask once with AskUserQuestion
-(copy as planned / change the list). Secrets in the inventory's ask-first group get their own
-yes/no question each; never include them in a bulk yes.
+(copy as planned / change the list). Each item in the inventory's ask-first group (secrets, Gradle
+downloads, `~/Applications`, the MySQL dump) gets its own yes/no question; never a bulk yes.
 
 Save the agreed plan to `~/.config/mac-mover/plan.json` in the shape
 [references/report.md](references/report.md) gives (copy items with excludes, skips with a reason,
@@ -82,7 +82,7 @@ node "$M" send --relay <ip> -rlptgoH --partial --zip --keep-created <excludes> "
   the last error with its output.
 - Never pass `--delete`; the receiver refuses it unless started with `--allow-delete`.
 - Report the peer's check number from the first `connected to "…" (check …)` line once, so the
-  user can compare it with `id` on the new Mac.
+  user can compare it with `id` on the new Mac: both Macs may carry the same name.
 
 ## 4. Verify and report
 

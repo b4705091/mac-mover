@@ -1,6 +1,6 @@
 #!/bin/bash
 # Print the local MySQL server's accounts as SQL for a newer server (8.4 LTS).
-#   scripts/mysql-users.sh [login-path] > ~/mac-mover-dumps/mysql-users-<date>.sql
+#   scripts/mysql-users.sh [login-path] > ~/mac-mover-dumps/mysql-<date>/accounts.sql
 # Connects with `mysql --login-path=<login-path>` (default mover_dump), or with $MYSQL when set.
 # Skips root and MySQL's own accounts. Passwords move as hashes (hex), never in plain text.
 # Accounts on mysql_native_password, which 8.4 does not load, come out as `-- NEW PASSWORD:`

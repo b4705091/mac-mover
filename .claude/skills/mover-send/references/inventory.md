@@ -8,7 +8,7 @@ large so the useful things land first.
 | Item | Excludes | Note |
 |---|---|---|
 | Dotfiles: `~/.zshrc ~/.zprofile ~/.bash_profile ~/.bashrc ~/.gitconfig ~/.gitignore_global ~/.npmrc ~/.yarnrc.yml` | | One call, existing files only, into the home folder: `send … -rlptgoH ~/.zshrc ~/.gitconfig … ./` |
-| Config inside caches: `~/.m2/settings.xml`, `~/.gradle/gradle.properties`, `~/.gradle/init.d/` | | The caches around them are skipped; these are not |
+| Config inside caches: `~/.m2/settings.xml`, `~/.gradle/gradle.properties`, `~/.gradle/init.d/` | | The caches around them are skipped; these are not. Give each its parent as DEST (`.m2/`, `.gradle/`): a file sent to `./` lands loose in the home folder |
 | `~/.config/` | `mac-mover/` | `mac-mover/` holds this Mac's identity; the new Mac has its own |
 | `~/.claude/` | `plugins/cache/ shell-snapshots/ statsig/ todos/` | Sessions, memory, settings. Send last among Claude items, after other sessions are idle |
 | `~/.codex/` | `cache/ tmp/` | Codex sessions and config |
@@ -26,21 +26,27 @@ A database's own files are tied to its exact version and are usually unreadable 
 - **MySQL server** (`/usr/local/mysql`, Homebrew `mysql`): the new Mac gets the current MySQL LTS
   fresh, so move a logical dump, not the data folder. Dump the application databases only (skip
   `mysql sys performance_schema information_schema`: system tables differ between versions):
-  `mysqldump --databases <dbs> --single-transaction --routines --triggers --events | gzip > ~/mac-mover-dumps/mysql-<date>.sql.gz`,
-  and the accounts separately with `scripts/mysql-users.sh > ~/mac-mover-dumps/mysql-users-<date>.sql`
-  (in this repo; same login path). Every account except root moves with its password hash and
+  one file per database, so the new Mac loads only the ones the user still wants (test and
+  scratch databases pile up):
+  `mysqldump --databases <db> --single-transaction --routines --triggers --events --set-gtid-purged=OFF | gzip > ~/mac-mover-dumps/mysql-<date>/<db>.sql.gz`,
+  and the accounts separately with `scripts/mysql-users.sh > ~/mac-mover-dumps/mysql-<date>/accounts.sql`
+  (in this repo; same login). Count the databases and name the groups in the report to the user. Every account except root moves with its password hash and
   grants; the new server keeps its own root. Accounts on `mysql_native_password`, which 8.4 LTS
   does not load, come out as `-- NEW PASSWORD:` comments and are named on stderr: tell the user.
   `scripts/test-mysql.sh` rehearses the whole path in Docker.
-- **Who runs the dump.** Not root: the user creates a read-only dump account once, typing the root
+- **Who runs the dump.** When the user points to a file that already holds a local MySQL login
+  (a tool's connection config), read it from there: write user and password into a temporary
+  `--defaults-extra-file` with mode 600, pass `MYSQL="mysql --defaults-extra-file=<f>"` to
+  `mysql-users.sh`, never print the password or put it on a command line, and delete the file
+  after the dump. Otherwise, not root: the user creates a read-only dump account once, typing the root
   password themselves at the `-p` prompt, then saves its password for the commands:
   ```sql
-  CREATE USER 'mover_dump'@'localhost' IDENTIFIED BY '<chosen by the user>';
+  CREATE USER 'mover_dump'@'localhost' IDENTIFIED BY RANDOM PASSWORD;  -- printed once, to them
   GRANT SELECT, SHOW VIEW, TRIGGER, EVENT, LOCK TABLES, PROCESS, RELOAD, SHOW DATABASES ON *.* TO 'mover_dump'@'localhost';
   GRANT SELECT ON mysql.* TO 'mover_dump'@'localhost';
   ```
   ```bash
-  mysql_config_editor set --login-path=mover_dump -u mover_dump -p   # user types it; stored obfuscated
+  mysql_config_editor set --login-path=mover_dump -u mover_dump -p   # user pastes it; stored obfuscated
   ```
   Commands then use `--login-path=mover_dump`. Never ask for any password in chat. Offer to
   `DROP USER 'mover_dump'@'localhost'` when the move is done.
@@ -83,7 +89,8 @@ folders): list them with size and last change and ask, never copy or skip them s
 ## Apps and runtimes to install on the new Mac
 
 Toolchains are installed fresh, so the new Mac needs a list. Write it to
-`~/mac-mover-dumps/apps.md` (private, never into the repo) and send it with the dumps:
+`~/mac-mover-dumps/apps.md` (private, never into the repo). `~/mac-mover-dumps/` is a plan copy
+item of its own (`dest: mac-mover-dumps/`), sent last, after the dumps are written:
 
 - apps: `ls /Applications ~/Applications`; mark the ones the company's device management or
   self-service portal installs (security agents, VPN clients, office suite) as "from IT";
@@ -92,13 +99,25 @@ Toolchains are installed fresh, so the new Mac needs a list. Write it to
   candidates, nvm / Node versions, `npm ls -g --depth=0`, pnpm through corepack, Go, Python
   (export each conda or venv environment: `conda env export -n <env> --no-builds`);
 - editor extensions: `code --list-extensions > ~/mac-mover-dumps/vscode-extensions.txt`;
-- wrapper apps the user built (proxy wrappers and the like): rebuild, do not copy.
+- `~/Applications`: ask whether to copy it instead (it saves reinstalling each app). Send it with
+  `--tar --tar-meta --zip --parallel 4` and no rsync pass after: an app whose launcher is a script
+  keeps its code signature in extended attributes, which a plain copy drops.
 
 Say that Homebrew and `.pkg` installers need admin rights on the new Mac.
 
 ## Ask first, one item at a time
 
-`~/.ssh/` (private keys; making a new key on the new Mac is often better), `~/.gnupg/`, `~/.aws/`,
-`~/.kube/`, `~/.docker/config.json`, any file holding tokens (`grep -l` for `TOKEN|SECRET|PASSWORD`
-in the dotfiles above and name the matching files, never print values). The Keychain does not
-move this way.
+Each of these is its own yes/no question with its size and what it holds (an AskUserQuestion card
+takes four); record each answer in plan.json as a copy item or a skip with the reason:
+
+- secrets: `~/.ssh/` (private keys; making a new key on the new Mac is often better), `~/.gnupg/`,
+  `~/.aws/`, `~/.kube/`, `~/.docker/`, `~/.git-credentials` and other plain-text token files,
+  `~/.mylogin.cnf` (saved MySQL logins), sign-in caches such as `~/.mcp-auth/`, app session keys
+  (`~/.*_secret_key`), any file holding tokens (`grep -l` for `TOKEN|SECRET|PASSWORD` in the
+  dotfiles above and name the matching files, never print values);
+- `~/.gradle/wrapper/dists` (above), `~/Applications` (above), the MySQL dump (above), each
+  Docker volume.
+
+Copied secrets keep their permissions. Sockets inside them (`ssh-agent`, `gpg` and Docker
+sockets) are skipped with a "non-regular file" line: they are made fresh when the tools run.
+The Keychain does not move this way.

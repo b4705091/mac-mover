@@ -129,9 +129,11 @@ to install now; the person may have granted admin rights for the move, or may no
 - **MySQL:** install the current LTS, start it, and let the person set the new root password
   themselves (`mysql_secure_installation`, or the installer's prompt). They then save it with
   `mysql_config_editor set --login-path=root -u root -p`, typed by them. Load the accounts
-  first, then the data:
-  `mysql --login-path=root < ~/mac-mover-dumps/mysql-users-<date>.sql` and
-  `gunzip -c ~/mac-mover-dumps/mysql-<date>.sql.gz | mysql --login-path=root`.
+  first, then the data. A `mysql-<date>/` folder holds `accounts.sql` and one `<db>.sql.gz` per
+  database: list the databases in groups (test and scratch ones often pile up), ask which to
+  load, then `mysql --login-path=root < accounts.sql` and
+  `gunzip -c <db>.sql.gz | mysql --login-path=root` for each chosen one. An older dump is one
+  `mysql-users-<date>.sql` and one `mysql-<date>.sql.gz`, loaded the same way.
   Accounts keep their old passwords. Those in `-- NEW PASSWORD:` comment lines were left out:
   name them to the person, who runs those lines in their own session with a password of their
   choosing in place of `<new password>`.
