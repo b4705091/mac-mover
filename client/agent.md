@@ -121,11 +121,32 @@ to install now; the person may have granted admin rights for the move, or may no
   brew.sh to run in their own Terminal: it asks for their password, which you never type or ask
   for. Then install the listed formulae and casks, one `brew install` (or `--cask`) per group,
   and carry on past a failed item, collecting the failures for the report.
+  Without admin rights brew.sh cannot install (it refuses any prefix longer than `/opt/homebrew`,
+  so no folder under the home folder works). A Homebrew unpacked from its GitHub tarball into
+  `~/homebrew` still pours bottles whose cellar is `:any_skip_relocation` (most Go and Rust
+  tools); everything else builds from source, which needs the Command Line Tools and can take
+  long, so check with `brew info --json=v2 <formula>` first and offer a vendor binary in
+  `~/.local/bin` for slow ones. Run one `brew install` at a time: two at once fail on each
+  other's locks.
 - **Runtimes:** the list names the version to install; old versions it marks as not needed stay
   out. Node is already done (step 1). Prefer the user-level route the list gives (sdkman, a
-  tarball in `~/.local`) when there is no admin right.
+  tarball in `~/.local`) when there is no admin right. sdkman's installer refuses macOS's
+  bash 3.2: run it with bash 4 or later (Homebrew's, or GNU bash built with
+  `./configure --prefix=$HOME/.local && make install`), and use `?rcupdate=false` on its URL if
+  the person's shell files should stay as they are. Go: the darwin tarball from go.dev into
+  `~/.local/go`, checked against the sha256 in `https://go.dev/dl/?mode=json`.
+- **Apps that need .NET:** an app that reports a missing .NET runtime looks for it in fixed
+  system folders or `DOTNET_ROOT`. Without admin rights, install the runtime it names with
+  `dotnet-install.sh --channel <major>.0 --runtime dotnet --install-dir ~/.dotnet` (from
+  `https://dot.net/v1/dotnet-install.sh`), then `launchctl setenv DOTNET_ROOT ~/.dotnet` and
+  have the person reopen the app. That setting lasts until logout; say so.
 - **Editor and Python environments:** `code --install-extension <id>` for each line of
-  `vscode-extensions.txt`; `conda env create -f <file>` for each `conda-*.yml`.
+  `vscode-extensions.txt`. When `code` is not on `PATH`, use the one inside the app,
+  `"<Visual Studio Code.app>/Contents/Resources/app/bin/code"` (in `/Applications` or
+  `~/Applications`). Skip lines that are not `publisher.name` IDs (an `extensions.json`, or a
+  folder name with `_`): an older list was read from the extensions folder.
+  `conda env create -f <file>` for each `conda-*.yml`; ask first whether the person still
+  needs conda, since it is a large install.
 - **MySQL:** install the current LTS, start it, and let the person set the new root password
   themselves (`mysql_secure_installation`, or the installer's prompt). They then save it with
   `mysql_config_editor set --login-path=root -u root -p`, typed by them. Load the accounts

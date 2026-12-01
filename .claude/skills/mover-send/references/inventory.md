@@ -124,7 +124,10 @@ item of its own (`dest: mac-mover-dumps/`), sent last, after the dumps are writt
 - runtimes and the LTS to install instead of copying: `/usr/libexec/java_home -V`, sdkman
   candidates, nvm / Node versions, `npm ls -g --depth=0`, pnpm through corepack, Go, Python
   (export each conda or venv environment: `conda env export -n <env> --no-builds`);
-- editor extensions: `code --list-extensions > ~/mac-mover-dumps/vscode-extensions.txt`;
+- editor extensions: `code --list-extensions > ~/mac-mover-dumps/vscode-extensions.txt`. When
+  `code` is not on `PATH`, call it inside the app (`"<Visual Studio Code.app>/Contents/Resources/app/bin/code"`,
+  in `/Applications` or `~/Applications`); never list `~/.vscode/extensions` instead: it also
+  holds `extensions.json` and extensions' data folders, which are not extension IDs;
 - `~/Applications`: ask whether to copy it instead (it saves reinstalling each app). Send it with
   `--tar --tar-meta --zip --parallel 4` and no rsync pass after: an app whose launcher is a script
   keeps its code signature in extended attributes, which a plain copy drops.
