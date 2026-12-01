@@ -26,7 +26,8 @@ it stays in `~/.config/mac-mover/`, never in this repository.
 
 `node "$M" report --relay <ip>` then:
 
-- dry-runs each `copy` entry against the new Mac (the receiver must be running): complete,
+- dry-runs each `copy` entry against the new Mac, 4 at a time (`--parallel N`; the receiver runs
+  `--parallel 4`), leaving out sources that do not exist here: complete,
   incomplete (with files and size missing), not started, or not checked when it cannot reach it;
 - sizes each `skip` path;
 - lists every home-folder entry that is in neither list, largest first, as "not decided";

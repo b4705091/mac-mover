@@ -327,6 +327,11 @@ echo "$OUT" | grep -q 'big: tar pass' && echo "$OUT" | grep -q 'big: rsync pass'
 [ "$(xattr -p com.example.sig "$WORK/dst/mv/apps/A.app/run" 2>/dev/null)" = signed ] && ok "move keeps extended attributes on a tar-meta item" || { bad "move tar-meta"; echo "$OUT"; }
 echo changed >> "$MH/big/sub/b1"; echo new > "$MH/apps/A.app/new"
 OUT=$(limit 100 $A $MOVER move --relay "$RELAY" --plan "$WORK/mplan.json" --home "$MH" --parallel 2 --tar-over-mb 0 --catch-up 2>&1)
+OUT2=$(limit 100 $A $MOVER move --relay "$RELAY" --plan "$WORK/mplan.json" --home "$MH" --catch-up --only big 2>&1)
+echo "$OUT2" | grep -q 'all 1 items sent' && ! echo "$OUT2" | grep -qE '^mover: (dots|inner|apps):' && ok "move --only sends just the named item" || { bad "move --only"; echo "$OUT2"; }
+REP=$(limit 100 $A $MOVER report --relay "$RELAY" --plan "$WORK/mplan.json" --home "$MH" --out "$WORK/mreport.html" --parallel 2 2>&1)
+echo "$REP" | grep -qE '^copied +done +dots ' && echo "$REP" | grep -qE '^copied +done +big ' && echo "$REP" | grep -qE '^copied +partial +apps ' \
+  && ok "report checks items two at a time, a missing source does not fail its item" || { bad "parallel report"; echo "$REP"; }
 kill $RECVM 2>/dev/null; wait $RECVM 2>/dev/null
 [ "$(sums "$MH/big")" = "$(sums "$WORK/dst/mv/big")" ] && ! echo "$OUT" | grep -q 'tar pass' && [ ! -e "$WORK/dst/mv/apps/A.app/new" ] \
   && echo "$OUT" | grep -q 'apps: left out of the catch-up' && ok "move --catch-up sends changes by rsync only and leaves tar-meta items alone" || { bad "move catch-up"; echo "$OUT"; }

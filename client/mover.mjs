@@ -1069,9 +1069,10 @@ function duKB(sources) {
  * signature. A catch-up sends rsync passes only and leaves tar-meta items alone: rsync without
  * -X would drop the attributes of any file it rewrites. Sources that do not exist are left out.
  */
-export function movePlan(plan, home, { catchUp = false, parallel = 4, tarOverKB = 300 * 1024, sizeKB = duKB, exists = existsSync } = {}) {
-  return planItems(plan, home).map((it, i) => {
-    const tarMeta = plan.copy[i].mode === 'tar-meta';
+export function movePlan(plan, home, { catchUp = false, parallel = 4, tarOverKB = 300 * 1024, sizeKB = duKB, exists = existsSync, only = null } = {}) {
+  // --only filters first: sizing a big folder it does not send takes minutes.
+  return planItems(plan, home).map((it, i) => ({ it, mode: plan.copy[i].mode })).filter(({ it }) => !only || only.includes(it.name)).map(({ it, mode }) => {
+    const tarMeta = mode === 'tar-meta';
     const src = it.src.filter((s) => exists(s));
     const missing = it.src.filter((s) => !exists(s));
     const ex = it.exclude.flatMap((e) => ['--exclude', e]);
@@ -1090,7 +1091,7 @@ export function movePlan(plan, home, { catchUp = false, parallel = 4, tarOverKB 
 /** Runs movePlan's sends: each as its own `mover send`, rsync passes retried, a tar pass never. */
 async function runMove(addr, plan, home, opts) {
   const self = fileURLToPath(import.meta.url);
-  const items = movePlan(plan, home, opts).filter((x) => !opts.only || opts.only.includes(x.name));
+  const items = movePlan(plan, home, opts);
   if (opts.only) for (const n of opts.only) if (!items.some((x) => x.name === n)) log(`no plan item named "${n}"`);
   const failed = [];
   let sent = 0;
@@ -1156,22 +1157,34 @@ function lacking(addr, item) {
 }
 
 /** Builds the report's data: each copy item checked against the new Mac, then skips and the rest. */
-export async function buildReport(plan, { addr, home }) {
+export async function buildReport(plan, { addr, home, parallel = 4 }) {
   const items = planItems(plan, home);
   const skips = (plan.skip || []).map((s) => ({ ...s, path: expandHome(s.path, home) }));
-  const copied = [];
-  for (const it of items) {
-    const local = measure(it.src, it.exclude);
+  const check = async (planned) => {
+    // A source that does not exist here is left out, as `move` leaves it out, not a failed check.
+    const it = { ...planned, src: planned.src.filter((s) => existsSync(s)) };
     // A receiver that just finished a transfer can be mid-reconnect: the first dial then fails, so retry.
-    let left = { error: 'not checked (no --relay)' };
-    for (let i = 0; addr && i < 3; i++) {
-      left = await lacking(addr, it);
-      if (!left.error) break;
-      await new Promise((r) => setTimeout(r, 1500));
-    }
+    const remote = (async () => {
+      let left = { error: it.src.length ? 'not checked (no --relay)' : 'no source exists here' };
+      for (let i = 0; addr && it.src.length && i < 3; i++) {
+        left = await lacking(addr, it);
+        if (!left.error) break;
+        await new Promise((r) => setTimeout(r, 1500));
+      }
+      return left;
+    })();
+    // The local count runs while the new Mac compares: most of a check is waiting on the relay.
+    const local = measure(it.src, it.exclude);
+    const left = await remote;
     const status = left.error ? 'unchecked' : left.files === 0 ? 'done' : left.files >= local.files ? 'not started' : 'partial';
-    copied.push({ name: it.name, dest: it.dest, local, left, status });
-  }
+    return { name: it.name, dest: it.dest, local, left, status };
+  };
+  // Items are checked `parallel` at a time, one per receiver slot (the receiver runs --parallel 4).
+  const copied = new Array(items.length);
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(parallel, items.length)) }, async () => {
+    while (next < items.length) { const i = next++; copied[i] = await check(items[i]); }
+  }));
   const skipped = skips.map((s) => ({ path: s.path, reason: s.reason || '', bytes: existsSync(s.path) ? duBytes(s.path) : 0 }));
   const open = undecided(home, items, skips).map((n) => {
     const p = join(home, n);
@@ -1258,7 +1271,7 @@ const USAGE = `mover: copy files between two Macs through the phone relay.
   mover move --relay PHONE_IP [--catch-up] [--only NAME,NAME] [--plan FILE]
                                            old Mac: send every plan item in order (big folders tar, then
                                            rsync); --catch-up sends only what changed since
-  mover report --relay PHONE_IP [--plan FILE] [--out FILE]
+  mover report --relay PHONE_IP [--plan FILE] [--out FILE] [--parallel N]
                                            old Mac: check each planned folder on the new Mac and
                                            write a page of copied / left behind / not decided
                                            (default ~/.config/mac-mover/plan.json -> ~/mac-mover-dumps/move-report.html)
@@ -1422,7 +1435,8 @@ export async function main(argv) {
       const out = takeOpt(args, '--out') || join(homedir(), 'mac-mover-dumps', 'move-report.html');
       const home = resolve(takeOpt(args, '--home') || homedir());
       if (!existsSync(planFile)) throw new Error(`no plan at ${planFile}: /mover-send writes it at its planning step`);
-      const r = await buildReport(JSON.parse(readFileSync(planFile, 'utf8')), { addr: relay, home });
+      const parallel = Number(takeOpt(args, '--parallel') || 4);
+      const r = await buildReport(JSON.parse(readFileSync(planFile, 'utf8')), { addr: relay, home, parallel });
       mkdirSync(resolve(out, '..'), { recursive: true });
       writeFileSync(out, reportHtml(r));
       for (const c of r.copied) {
