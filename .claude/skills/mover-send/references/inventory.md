@@ -32,6 +32,19 @@ key that does not move: their settings arrive, their sign-ins do not. Say so, re
 browser's own sync over copying its profile, and put "sign in again" in `redo`. Give each folder
 its parent as DEST; a parent the new Mac may lack (`Google/`) must be the last part of DEST.
 
+## VPN profiles and client certificates
+
+VPN apps usually come from IT, but their profiles and certificates are the user's. For each VPN
+app, find where its profiles live and say how they reach the new Mac: a client that keeps them in
+`~/.config/` comes with that folder; a sandboxed one (`~/Library/Containers/<app>`) is set up
+again by importing its profile file (find `*.xml`, `*.ovpn`, `*.azurevpn*` under the home folder
+and name them), not by copying the container. Read each profile's auth type: an Entra ID or SAML
+sign-in needs nothing more; a client certificate does. List the Keychain's personal identities
+(`security find-identity -v`, leaving out the machine's own and the device-management ones,
+which IT issues again) and any `*.p12` / `*.pfx` files. A certificate with no file must be
+exported by the user in Keychain Access, with a password they type: never by Claude, and the
+Keychain itself does not move. Put the import steps in `redo`.
+
 ## Databases: dump, never copy their files
 
 A database's own files are tied to its exact version and are usually unreadable to the user.
