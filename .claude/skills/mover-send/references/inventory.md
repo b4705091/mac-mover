@@ -13,7 +13,7 @@ large so the useful things land first.
 | `~/.claude/` | `plugins/cache/ shell-snapshots/ statsig/ todos/` | Sessions, memory, settings. Send last among Claude items, after other sessions are idle |
 | `~/.codex/` | `cache/ tmp/` | Codex sessions and config |
 | `~/Library/LaunchAgents/` (custom ones only: not `homebrew.mxcl.*`, not vendor `com.google.*` style) and the folders their programs live in under `~/Library/Application Support/` | | First run `node "$M" launchd-snapshot`: it records each agent and whether it runs into `~/mac-mover-dumps/launchd-state.json`, which goes with the dumps. The new Mac restores them last |
-| `~/Library/Application Support/Claude/` (only `claude-code-sessions/`, `claude-code/`, `ccd-session-presets.json`) | | Claude Desktop's Code session list. Ask the user to quit Claude Desktop on the new Mac first |
+| `~/Library/Application Support/Claude/` (only `claude-code-sessions/`, `claude-code/`, `ccd-session-presets.json`) | | Claude Desktop's Code session list. Ask the user to quit Claude Desktop on the new Mac first. Extra Desktop profiles live beside it (`Claude-*/`): list each with its session count and copy their `claude-code-sessions/` and presets too, or their sessions are missing from the sidebar although the transcripts arrived |
 | Project folders: `~/Gitlab ~/GitHub ~/Projects ~/ai ~/go/src ~/Documents` (those that exist) | `node_modules/ build/ target/ dist/ .gradle/ .next/ .turbo/ out/ .venv/ __pycache__/ .DS_Store` | Copy repos with their `.git`, so branches, stashes and worktrees come along |
 
 Session history in `~/.claude` and `~/.codex` is keyed by absolute path. If the new Mac's home
