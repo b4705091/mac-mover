@@ -87,8 +87,15 @@ A database's own files are tied to its exact version and are usually unreadable 
   ```
   Commands then use `--login-path=mover_dump`. Never ask for any password in chat. Offer to
   `DROP USER 'mover_dump'@'localhost'` when the move is done.
-- **Docker volumes**: not moved by default. Ask about each one before exporting it; a volume whose
-  data the user keeps elsewhere (for example in the local MySQL server) stays behind.
+- **Docker volumes**: not moved by default (they live in Docker Desktop's disk image). List named
+  volumes with size and whether a container uses them (`docker system df -v`); unused unnamed ones
+  are leftovers. Ask about each project before exporting it; a volume whose data the user keeps
+  elsewhere (for example in the local MySQL server) stays behind. Export: `docker compose stop` the
+  project (a database mid-write gives a broken copy), `docker run --rm --entrypoint tar -v <vol>:/v:ro
+  -v ~/mac-mover-dumps/docker-volumes:/out <an image already present that has tar> czf
+  /out/<vol>.tar.gz -C /v .` per volume, `docker compose start`. Write the restore into a README
+  beside them: `docker compose create` (makes the volumes with compose's labels), untar each into
+  its volume the same way, `docker compose up -d`.
 
 ## Check before copying repos
 
