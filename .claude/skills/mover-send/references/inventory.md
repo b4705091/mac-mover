@@ -19,6 +19,19 @@ large so the useful things land first.
 Session history in `~/.claude` and `~/.codex` is keyed by absolute path. If the new Mac's home
 or project paths differ, say that old sessions will not show until the paths match.
 
+## App data in ~/Library
+
+An app's license, settings and plugins live outside the app: in `~/Library/Application
+Support/<app>/` (JetBrains keeps the license key there), sometimes `~/Library/<App>Data/`. The
+report's "not decided" list never looks inside `~/Library`, so ask here: for every app that is
+copied or on the install list, list its data folders with size and offer them in groups
+(multi-select). Quit each app before its folder is sent: a running app is mid-write in its
+databases. Always exclude the cache folders listed under Skip. Chromium and Electron apps
+(browsers, editors, API clients) encrypt saved sign-ins, cookies and passwords with a Keychain
+key that does not move: their settings arrive, their sign-ins do not. Say so, recommend the
+browser's own sync over copying its profile, and put "sign in again" in `redo`. Give each folder
+its parent as DEST; a parent the new Mac may lack (`Google/`) must be the last part of DEST.
+
 ## Databases: dump, never copy their files
 
 A database's own files are tied to its exact version and are usually unreadable to the user.
